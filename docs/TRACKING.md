@@ -8,3 +8,8 @@
 - About 0.25h documenting everything (not all of it has been committed to the repo)
 
 Total: 2.25h
+
+## 2. Foundations and infrastructure
+
+- Using docker compose for local orchestration.
+- Set up python project from my own template (basically free)
