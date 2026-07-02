@@ -93,10 +93,18 @@ ignore_missing_imports = true
 # ---------------------------------------------------------------------------
 [tool.pytest.ini_options]
 minversion = "8.0"
-addopts = "-ra --strict-markers --strict-config"
+# Integration tests need a live Postgres, so deselect them by default.
+# Run them explicitly with: pytest -m integration
+addopts = "-ra --strict-markers --strict-config -m 'not integration'"
 testpaths = ["tests"]
 pythonpath = ["src"]
 asyncio_mode = "auto"
+# The app's async engine is process-global; its asyncpg pool is bound to one event
+# loop. Share a single loop across the session so integration tests reuse it safely.
+asyncio_default_test_loop_scope = "session"
+markers = [
+    "integration: requires a running Postgres (deselected by default)",
+]
 
 [tool.coverage.run]
 branch = true
