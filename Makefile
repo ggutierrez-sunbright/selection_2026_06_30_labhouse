@@ -4,7 +4,7 @@
 DATABASE_URL ?= postgresql+asyncpg://attribution:attribution@localhost:5433/attribution
 export DATABASE_URL
 
-.PHONY: help sync fmt fmt-check lint typecheck test \
+.PHONY: help sync fmt fmt-check lint typecheck test test-integration e2e \
         migration migrate downgrade db-up db-down up down
 
 help:  ## show this help
@@ -28,6 +28,16 @@ typecheck:  ## type-check (mypy strict)
 
 test:  ## run unit tests
 	uv run pytest
+
+test-integration: db-up  ## in-process integration tests against a live Postgres
+	@echo "waiting for postgres..."
+	@until docker compose exec -T postgres pg_isready -U attribution -d attribution >/dev/null 2>&1; do sleep 1; done
+	uv run pytest -m integration
+
+e2e:  ## TODO real e2e: compose up --build -> replay/feed.py -> assert each mock /received
+	@echo "e2e not implemented yet - needs fan-out/delivery to assert against the mock ledgers."
+	@echo "Plan: docker compose up --build; run replay/feed.py (dupes/chaos on); assert /networks/<net>/received is exactly-once; compose down."
+	@exit 1
 
 migration:  ## autogenerate a migration: make migration name=<slug>
 	@test -n "$(name)" || { echo "usage: make migration name=<slug>"; exit 1; }
