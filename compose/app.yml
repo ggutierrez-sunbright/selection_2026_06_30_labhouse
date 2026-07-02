@@ -1,0 +1,8 @@
+# App: the ingest API.
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    ports:
+      - "9000:9000"
