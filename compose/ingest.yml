@@ -1,5 +1,16 @@
-# App: the ingest API.
+# Ingest: the ingest API and its queue broker.
 services:
+  rabbitmq-ingest:
+    image: rabbitmq:4-management
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
   api:
     build:
       context: ..
@@ -9,8 +20,11 @@ services:
              uv run uvicorn attribution_engine.ingest.api:app --host 0.0.0.0 --port 9000"
     environment:
       DATABASE_URL: postgresql+asyncpg://attribution:attribution@postgres:5432/attribution
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq-ingest:5672/
     ports:
       - "9000:9000"
     depends_on:
       postgres:
+        condition: service_healthy
+      rabbitmq-ingest:
         condition: service_healthy
