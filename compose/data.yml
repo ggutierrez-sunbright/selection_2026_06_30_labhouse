@@ -1,0 +1,20 @@
+# Data: Postgres primary. Read replica lands in a later slice.
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: attribution
+      POSTGRES_PASSWORD: attribution
+      POSTGRES_DB: attribution
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U attribution -d attribution"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:
