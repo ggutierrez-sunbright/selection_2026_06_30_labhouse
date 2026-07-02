@@ -4,5 +4,13 @@ services:
     build:
       context: ..
       dockerfile: Dockerfile
+    command: >
+      sh -c "uv run alembic upgrade head &&
+             uv run uvicorn attribution_engine.ingest.api:app --host 0.0.0.0 --port 9000"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://attribution:attribution@postgres:5432/attribution
     ports:
       - "9000:9000"
+    depends_on:
+      postgres:
+        condition: service_healthy

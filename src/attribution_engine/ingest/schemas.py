@@ -7,9 +7,16 @@ and ``properties`` arrives as a JSON string. Normalize both here.
 import json
 from datetime import datetime
 from decimal import Decimal
+from enum import StrEnum
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, TypeAdapter, field_validator
+
+
+class RecordType(StrEnum):
+    CLICK = "click"
+    INSTALL = "install"
+    EVENT = "event"
 
 
 def _blank_to_none(v: Any) -> Any:
@@ -17,7 +24,7 @@ def _blank_to_none(v: Any) -> Any:
 
 
 class ClickIn(BaseModel):
-    type: Literal["click"]
+    type: Literal[RecordType.CLICK]
     click_id: str
     ts: datetime
     campaign_id: str | None = None
@@ -28,7 +35,7 @@ class ClickIn(BaseModel):
 
 
 class InstallIn(BaseModel):
-    type: Literal["install"]
+    type: Literal[RecordType.INSTALL]
     install_id: str
     device_id: str
     ts: datetime
@@ -41,7 +48,7 @@ class InstallIn(BaseModel):
 
 
 class EventIn(BaseModel):
-    type: Literal["event"]
+    type: Literal[RecordType.EVENT]
     event_id: str
     device_id: str
     event_name: str
