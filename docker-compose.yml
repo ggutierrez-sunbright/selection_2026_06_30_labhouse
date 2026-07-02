@@ -1,0 +1,24 @@
+# Starts the mock ad-network server (3 networks: meta, tiktok, google).
+# Your own system runs however you like and forwards to
+# http://localhost:8080/networks/<net>/events.
+#
+#   docker compose up mock-adnetwork
+#
+# Override per-network behaviour via NET_<NET>_<FIELD> (see mock-adnetwork/README.md).
+services:
+  mock-adnetwork:
+    build: ./mock-adnetwork
+    ports:
+      - "8080:8080"
+    environment:
+      # tokens (defaults shown)
+      NET_META_TOKEN: "meta-token"
+      NET_TIKTOK_TOKEN: "tiktok-token"
+      NET_GOOGLE_TOKEN: "google-token"
+      ADMIN_TOKEN: "admin-token"
+      # rate limits
+      NET_META_RPS: "50"
+      NET_TIKTOK_RPS: "50"
+      NET_GOOGLE_RPS: "30"
+      # DISABLE_CHAOS: "1"     # uncomment while developing
+      # NET_GOOGLE_DOWN: "1"   # uncomment to test failure isolation
