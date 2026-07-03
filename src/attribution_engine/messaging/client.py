@@ -24,9 +24,9 @@ class MessagingClient:
         return self._broker
 
     async def declare(self) -> None:
-        """Declare every owned queue. Idempotent."""
+        """Declare every owned queue as configured (type, durability, DLX args). Idempotent."""
         for queue in self._queues:
-            await self._broker.declare_queue(RabbitQueue(queue.name, durable=True))
+            await self._broker.declare_queue(queue)
 
     async def start(self) -> None:
         """Connect and ensure the topology exists."""

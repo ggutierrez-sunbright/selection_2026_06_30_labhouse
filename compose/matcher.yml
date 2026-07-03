@@ -1,0 +1,15 @@
+# Attribution matcher: consumes the three ingest queues and does the click<->install join.
+services:
+  matcher:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: uv run faststream run attribution_engine.matcher.consumer:app
+    environment:
+      DATABASE_URL: postgresql+asyncpg://attribution:attribution@postgres:5432/attribution
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq-ingest:5672/
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq-ingest:
+        condition: service_healthy
