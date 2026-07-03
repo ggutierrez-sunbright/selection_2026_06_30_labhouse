@@ -6,7 +6,7 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from attribution_engine.ingest.schemas import ClickIn, EventIn, InstallIn, record_adapter
+from attribution_engine.messaging.ingest.schemas import ClickIn, EventIn, InstallIn, record_adapter
 
 
 def test_click_discriminated_and_blank_campaign_to_none() -> None:

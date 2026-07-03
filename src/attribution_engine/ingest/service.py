@@ -1,7 +1,9 @@
-"""Ingest logic: validate a record, stamp ``received_at``, store it idempotently.
+"""Ingest logic: validate a record, store it idempotently, publish it to the queue.
 
 Durable capture at the door. At-least-once input from the harness collapses to one
-row via ON CONFLICT DO NOTHING on the natural id.
+row via ON CONFLICT DO NOTHING on the natural id. We publish on every call (including
+duplicates): if a prior call stored the row but failed to publish, the caller retries
+and the publish lands the second time. Downstream consumers dedupe on the record id.
 """
 
 from dataclasses import dataclass
@@ -13,8 +15,10 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
+from ..messaging.client import MessagingClient
+from ..messaging.ingest.queues import INGEST_QUEUES
+from ..messaging.ingest.schemas import ClickIn, EventIn, InstallIn, RecordType, record_adapter
 from ..models import Base, RawClick, RawEvent, RawInstall
-from .schemas import ClickIn, EventIn, InstallIn, RecordType, record_adapter
 
 
 class IngestOutcome(StrEnum):
@@ -37,7 +41,7 @@ _ROUTING: dict[type, tuple[type[Base], InstrumentedAttribute[str]]] = {
 }
 
 
-async def store_record(session: AsyncSession, payload: dict[str, Any]) -> IngestResult:
+async def store_record(session: AsyncSession, client: MessagingClient, payload: dict[str, Any]) -> IngestResult:
     """Validate and persist one raw record. Raises ``ValidationError`` on bad input."""
     rec = record_adapter.validate_python(payload)
     model, pk = _ROUTING[type(rec)]
@@ -49,6 +53,11 @@ async def store_record(session: AsyncSession, payload: dict[str, Any]) -> Ingest
     stmt = pg_insert(model).values(**values).on_conflict_do_nothing(index_elements=[pk]).returning(pk)
     result = await session.execute(stmt)
     await session.commit()
+
+    # Publish the validated record after the row is durable. The matcher consumes the
+    # same DTO off the queue. A broker failure raises here -> 5xx -> caller retries ->
+    # the store dedupes and the publish runs again.
+    await client.publish(rec, queue=INGEST_QUEUES[rec.type])
 
     # RETURNING yields the id on insert, nothing on conflict.
     outcome = IngestOutcome.ACCEPTED if result.first() is not None else IngestOutcome.DUPLICATE

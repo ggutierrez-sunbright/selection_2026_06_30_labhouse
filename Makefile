@@ -5,7 +5,7 @@ DATABASE_URL ?= postgresql+asyncpg://attribution:attribution@localhost:5433/attr
 export DATABASE_URL
 
 .PHONY: help sync fmt fmt-check lint typecheck test test-integration e2e \
-        migration migrate downgrade db-up db-down up down
+        migration migrate downgrade queues db-up db-down up down
 
 help:  ## show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | \
@@ -29,9 +29,12 @@ typecheck:  ## type-check (mypy strict)
 test:  ## run unit tests
 	uv run pytest
 
-test-integration: db-up  ## in-process integration tests against a live Postgres
+test-integration: db-up  ## in-process integration tests against a live Postgres and broker
+	docker compose up -d rabbitmq-ingest
 	@echo "waiting for postgres..."
 	@until docker compose exec -T postgres pg_isready -U attribution -d attribution >/dev/null 2>&1; do sleep 1; done
+	@echo "waiting for rabbitmq..."
+	@until docker compose exec -T rabbitmq-ingest rabbitmq-diagnostics -q ping >/dev/null 2>&1; do sleep 1; done
 	uv run pytest -m integration
 
 e2e:  ## TODO real e2e: compose up --build -> replay/feed.py -> assert each mock /received
@@ -48,6 +51,9 @@ migrate:  ## apply migrations to head
 
 downgrade:  ## revert the last migration
 	uv run alembic downgrade -1
+
+queues:  ## declare the ingest queues on the running broker
+	uv run provision-queues
 
 db-up:  ## start Postgres
 	docker compose up -d postgres

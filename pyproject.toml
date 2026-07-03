@@ -11,12 +11,16 @@ dependencies = [
     "alembic>=1.18.5",
     "asyncpg>=0.31.0",
     "fastapi>=0.139.0",
+    "faststream[rabbit]>=0.7.1",
     "httpx>=0.28.1",
     "pydantic>=2.13.4",
     "pydantic-settings>=2.14.2",
     "sqlalchemy[asyncio]>=2.0.51",
     "uvicorn[standard]>=0.49.0",
 ]
+
+[project.scripts]
+provision-queues = "attribution_engine.messaging.ingest.client:provision"
 
 [build-system]
 requires = ["uv_build>=0.9.8,<0.10.0"]
@@ -99,9 +103,11 @@ addopts = "-ra --strict-markers --strict-config -m 'not integration'"
 testpaths = ["tests"]
 pythonpath = ["src"]
 asyncio_mode = "auto"
-# The app's async engine is process-global; its asyncpg pool is bound to one event
-# loop. Share a single loop across the session so integration tests reuse it safely.
+# The app's async engine and broker are process-global; their connections bind to one
+# event loop. Share a single loop across the session (tests and fixtures) so integration
+# tests reuse it safely.
 asyncio_default_test_loop_scope = "session"
+asyncio_default_fixture_loop_scope = "session"
 markers = [
     "integration: requires a running Postgres (deselected by default)",
 ]

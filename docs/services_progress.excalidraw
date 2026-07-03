@@ -415,7 +415,7 @@
     },
     {
       "type": "rectangle",
-      "version": 6,
+      "version": 7,
       "versionNonce": 1405344230,
       "isDeleted": false,
       "id": "r_api",
@@ -428,7 +428,7 @@
       "x": 270,
       "y": 160,
       "strokeColor": "#1e1e1e",
-      "backgroundColor": "#ffec99",
+      "backgroundColor": "#b2f2bb",
       "width": 170,
       "height": 70,
       "seed": 570595948,

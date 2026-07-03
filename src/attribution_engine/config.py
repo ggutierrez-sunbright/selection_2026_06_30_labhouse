@@ -12,5 +12,12 @@ class Settings(BaseSettings):
     db_pool_size: int = 10
     db_max_overflow: int = 20
 
+    # Ingest broker (RabbitMQ). The /ingest handler publishes each stored record here.
+    rabbitmq_url: str = "amqp://guest:guest@localhost:5672/"
+
+    # Ingest queue names are <prefix>.<record-type>s (ingest.clicks / installs / events).
+    # Declared by the messaging client's start(); see messaging.ingest.
+    ingest_queue_prefix: str = "ingest"
+
 
 settings = Settings()

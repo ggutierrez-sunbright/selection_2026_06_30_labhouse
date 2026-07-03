@@ -11,7 +11,16 @@ class Base(DeclarativeBase):
     pass
 
 
-class RawClick(Base):
+class RawRecord(Base):
+    """Shared capture columns for the raw ingest tables."""
+
+    __abstract__ = True
+
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    raw: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class RawClick(RawRecord):
     __tablename__ = "raw_clicks"
 
     click_id: Mapped[str] = mapped_column(String, primary_key=True)
@@ -19,11 +28,9 @@ class RawClick(Base):
     campaign_id: Mapped[str | None] = mapped_column(String)
     ip: Mapped[str | None] = mapped_column(String)
     user_agent: Mapped[str | None] = mapped_column(String)
-    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    raw: Mapped[dict[str, Any]] = mapped_column(JSONB)
 
 
-class RawInstall(Base):
+class RawInstall(RawRecord):
     __tablename__ = "raw_installs"
 
     install_id: Mapped[str] = mapped_column(String, primary_key=True)
@@ -33,11 +40,9 @@ class RawInstall(Base):
     device_model: Mapped[str | None] = mapped_column(String)
     os_version: Mapped[str | None] = mapped_column(String)
     platform: Mapped[str | None] = mapped_column(String)
-    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    raw: Mapped[dict[str, Any]] = mapped_column(JSONB)
 
 
-class RawEvent(Base):
+class RawEvent(RawRecord):
     __tablename__ = "raw_events"
 
     event_id: Mapped[str] = mapped_column(String, primary_key=True)
@@ -47,5 +52,3 @@ class RawEvent(Base):
     revenue: Mapped[Decimal | None] = mapped_column(Numeric)
     currency: Mapped[str | None] = mapped_column(String)
     properties: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
-    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    raw: Mapped[dict[str, Any]] = mapped_column(JSONB)

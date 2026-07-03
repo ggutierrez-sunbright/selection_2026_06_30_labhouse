@@ -1,5 +1,8 @@
 """Ingest record schemas. One record per POST, discriminated on ``type``.
 
+These are the shared wire DTOs: the ingest API validates them and publishes them,
+the matcher consumes the same types off the queue.
+
 The harness streams CSV-derived rows, so optional fields arrive as empty strings
 and ``properties`` arrives as a JSON string. Normalize both here.
 """
