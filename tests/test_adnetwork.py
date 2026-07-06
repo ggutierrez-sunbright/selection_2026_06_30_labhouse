@@ -56,10 +56,11 @@ class TestNetworksFromEnv:
         assert "google" not in nets.enabled()  # but not delivered to
 
     def test_new_network_added_purely_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setenv("ADNETWORK__NETWORKS__SNAPCHAT__BROKER_URL", "amqp://guest:guest@rabbitmq-snapchat:5672/")
-        monkeypatch.setenv("ADNETWORK__NETWORKS__SNAPCHAT__API_BASE_URL", "http://mock-adnetwork:8080/networks/snapchat")
-        monkeypatch.setenv("ADNETWORK__NETWORKS__SNAPCHAT__AUTH_TOKEN", "snap-token")
-        monkeypatch.setenv("ADNETWORK__NETWORKS__SNAPCHAT__RPS", "25")
+        varname_base = "ADNETWORK__NETWORKS__SNAPCHAT"
+        monkeypatch.setenv(f"{varname_base}__BROKER_URL", "amqp://guest:guest@rabbitmq-snapchat:5672/")
+        monkeypatch.setenv(f"{varname_base}__API_BASE_URL", "http://mock-adnetwork:8080/networks/snapchat")
+        monkeypatch.setenv(f"{varname_base}__AUTH_TOKEN", "snap-token")
+        monkeypatch.setenv(f"{varname_base}__RPS", "25")
         nets = Settings().adnetwork.networks
         assert "snapchat" in nets.enabled()
         assert nets["snapchat"].rps == 25
