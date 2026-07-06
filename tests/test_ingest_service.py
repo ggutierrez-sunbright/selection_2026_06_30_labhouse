@@ -12,7 +12,7 @@ import aio_pika
 import pytest
 
 from attribution_engine.config import settings
-from attribution_engine.db import Database, build_database
+from attribution_engine.db import Database
 from attribution_engine.ingest.service import IngestOutcome, store_record
 from attribution_engine.messaging.client import MessagingClient
 from attribution_engine.messaging.ingest.client import build_ingest_client
@@ -20,14 +20,6 @@ from attribution_engine.messaging.ingest.queues import queue_name
 from attribution_engine.messaging.ingest.schemas import RecordType
 
 pytestmark = pytest.mark.integration
-
-
-@pytest.fixture(scope="session")
-async def database() -> AsyncIterator[Database]:
-    db = build_database()
-    await db.start()
-    yield db
-    await db.stop()
 
 
 @pytest.fixture(scope="session")

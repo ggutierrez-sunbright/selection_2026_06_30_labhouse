@@ -19,6 +19,10 @@ if config.config_file_name is not None:
 from attribution_engine.config import settings
 from attribution_engine.models import Base
 
+# import model modules for their side effect: registering tables on Base.metadata so
+# autogenerate sees them. matcher.models holds the click fingerprints + attribution tables.
+import attribution_engine.matcher.models  # noqa: E402,F401
+
 # URL comes from app settings, not the ini placeholder.
 config.set_main_option("sqlalchemy.url", settings.database_url)
 

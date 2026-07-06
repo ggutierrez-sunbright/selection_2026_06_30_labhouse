@@ -1,0 +1,176 @@
+"""Postgres-backed ``MatchStore``: the concrete persistence the matcher wires at startup.
+
+Structurally satisfies the ``MatchStore`` protocol (store.py). Each method is its own
+short transaction on a session from the shared ``Database`` pool - the consumer re-runs the
+whole handler on failure and every write is idempotent, so per-method commits are safe.
+
+The two fingerprint tables are symmetric (click_fingerprints / install_fingerprints), so the
+two lookups are mirror queries: bound by platform + an event_ts window, coarse on purpose.
+os_major is in the index but deliberately NOT an equality filter - the OS can change between
+click and install, and OsVersionScorer already handles a major mismatch. Bots are excluded
+from candidate clicks (stored for audit, never matched).
+"""
+
+from datetime import timedelta
+from decimal import Decimal
+
+from sqlalchemy import delete, func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
+from ..db import Database
+from .fingerprint import Fingerprint
+from .models import AttributionEdge, ClickFingerprint, InstallAttribution, InstallFingerprint, Verdict
+from .scoring import Attribution
+from .store import SettledInstall
+
+
+def _click_fp(row: ClickFingerprint) -> Fingerprint:
+    return Fingerprint(
+        id=row.click_id,
+        event_ts=row.event_ts,
+        platform=row.platform,
+        os_family=row.os_family,
+        os_version=row.os_version,
+        os_major=row.os_major,
+        device_brand=row.device_brand,
+        device_model=row.device_model,
+        ip=row.ip,
+        is_bot=row.is_bot,
+    )
+
+
+def _install_fp(row: InstallFingerprint) -> Fingerprint:
+    return Fingerprint(
+        id=row.install_id,
+        event_ts=row.event_ts,
+        platform=row.platform,
+        os_family=row.os_family,
+        os_version=row.os_version,
+        os_major=row.os_major,
+        device_brand=row.device_brand,
+        device_model=row.device_model,
+        ip=row.ip,
+    )
+
+
+class PgMatchStore:
+    """MatchStore backed by the SQLAlchemy async engine owned by ``Database``."""
+
+    def __init__(self, db: Database) -> None:
+        self._db = db
+
+    async def save_click(self, click: Fingerprint) -> None:
+        stmt = (
+            pg_insert(ClickFingerprint)
+            .values(
+                click_id=click.id,
+                event_ts=click.event_ts,
+                platform=click.platform,
+                os_family=click.os_family,
+                os_version=click.os_version,
+                os_major=click.os_major,
+                device_brand=click.device_brand,
+                device_model=click.device_model,
+                ip=click.ip,
+                is_bot=click.is_bot,
+            )
+            .on_conflict_do_nothing(index_elements=[ClickFingerprint.click_id])
+        )
+        async with self._db.session() as s:
+            await s.execute(stmt)
+            await s.commit()
+
+    async def save_install(self, install: Fingerprint) -> None:
+        stmt = (
+            pg_insert(InstallFingerprint)
+            .values(
+                install_id=install.id,
+                event_ts=install.event_ts,
+                platform=install.platform,
+                os_family=install.os_family,
+                os_version=install.os_version,
+                os_major=install.os_major,
+                device_brand=install.device_brand,
+                device_model=install.device_model,
+                ip=install.ip,
+            )
+            .on_conflict_do_nothing(index_elements=[InstallFingerprint.install_id])
+        )
+        async with self._db.session() as s:
+            await s.execute(stmt)
+            await s.commit()
+
+    async def candidate_clicks(self, install: Fingerprint, window: timedelta) -> list[Fingerprint]:
+        stmt = select(ClickFingerprint).where(
+            ClickFingerprint.platform == install.platform,
+            ClickFingerprint.is_bot.is_(False),
+            ClickFingerprint.event_ts >= install.event_ts - window,
+            ClickFingerprint.event_ts <= install.event_ts,
+        )
+        async with self._db.session() as s:
+            rows = (await s.execute(stmt)).scalars().all()
+        return [_click_fp(r) for r in rows]
+
+    async def settled_installs_for(self, click: Fingerprint, window: timedelta) -> list[SettledInstall]:
+        stmt = (
+            select(InstallFingerprint, InstallAttribution)
+            .outerjoin(InstallAttribution, InstallAttribution.install_id == InstallFingerprint.install_id)
+            .where(
+                InstallFingerprint.platform == click.platform,
+                InstallFingerprint.event_ts >= click.event_ts,
+                InstallFingerprint.event_ts <= click.event_ts + window,
+            )
+        )
+        async with self._db.session() as s:
+            rows = (await s.execute(stmt)).all()
+        return [
+            SettledInstall(
+                install=_install_fp(inst),
+                verdict=attr.verdict if attr is not None else Verdict.PENDING,
+                winning_click_id=attr.winning_click_id if attr is not None else None,
+            )
+            for inst, attr in rows
+        ]
+
+    async def save_attribution(self, install_id: str, result: Attribution) -> None:
+        resolved_at = func.now() if result.verdict != Verdict.PENDING else None
+        verdict_ins = (
+            pg_insert(InstallAttribution)
+            .values(
+                install_id=install_id,
+                verdict=result.verdict,
+                winning_click_id=result.winning_click_id,
+                resolved_at=resolved_at,
+            )
+            .on_conflict_do_update(
+                index_elements=[InstallAttribution.install_id],
+                set_={
+                    "verdict": result.verdict,
+                    "winning_click_id": result.winning_click_id,
+                    "resolved_at": resolved_at,
+                    "updated_at": func.now(),
+                },
+            )
+        )
+        async with self._db.session() as s:
+            await s.execute(verdict_ins)
+            # edges are overwritten, not appended: re-attribution rewrites the qualifying set.
+            await s.execute(delete(AttributionEdge).where(AttributionEdge.install_id == install_id))
+            if result.edges:
+                await s.execute(
+                    pg_insert(AttributionEdge),
+                    [
+                        {
+                            "install_id": install_id,
+                            "click_id": e.click_id,
+                            "confidence": Decimal(str(round(e.confidence, 3))),
+                            "is_winner": e.click_id == result.winning_click_id,
+                        }
+                        for e in result.edges
+                    ],
+                )
+            await s.commit()
+
+
+def build_pg_store(db: Database) -> PgMatchStore:
+    return PgMatchStore(db)
