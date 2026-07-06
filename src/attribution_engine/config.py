@@ -1,8 +1,85 @@
+from pydantic import BaseModel, RootModel, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .messaging.adnetwork.schemas import Network
+
+
+class NetworkConfig(BaseModel):
+    """one ad network's own settings. each network is an independent failure domain, so
+    nothing here is shared or derived across networks: its own broker, endpoint, token, cap.
+    """
+
+    broker_url: str  # this network's delivery broker
+    api_base_url: str  # POST conversions to {api_base_url}/events
+    auth_token: SecretStr  # bearer token for this network
+    rps: int  # client-side throttle to stay under the network's rate cap
+    enabled: bool = True  # flip off to stop delivering to this network without dropping its block
+
+
+class Networks(RootModel[dict[Network, NetworkConfig]]):
+    """The configured ad networks, keyed by name: the source of truth for which networks exist.
+
+    Add a network by adding a block, disable one with enabled=false, no code change. Because
+    this is a model (not a bare dict), pydantic-settings merges env overrides per field with
+    nested_model_default_partial_update, so a single field of one network can be set from the
+    environment while the rest keep their defaults, e.g. ``ADNETWORK__NETWORKS__GOOGLE__RPS=10``
+    or ``ADNETWORK__NETWORKS__META__BROKER_URL=...``.
+    """
+
+    def __getitem__(self, name: Network) -> NetworkConfig:
+        return self.root[name]
+
+    def enabled(self) -> dict[Network, NetworkConfig]:
+        """The networks we actually deliver to right now (provisioning and fan-out iterate this)."""
+        return {name: cfg for name, cfg in self.root.items() if cfg.enabled}
+
+
+class AdNetworkSettings(BaseModel):
+    """ad-network delivery. one broker + one config block per network."""
+
+    # queues are <prefix>.<network>.conversions; see messaging.adnetwork.
+    queue_prefix: str = "adnetwork"
+
+    # poison-message cap for the per-network conversion queues, same mechanism as ingest.
+    delivery_limit: int = 20
+
+    # direct instance (not default_factory) so per-field env overrides merge onto it; see Networks.
+    networks: Networks = Networks(
+        {
+            "meta": NetworkConfig(
+                broker_url="amqp://guest:guest@rabbitmq-meta:5672/",
+                api_base_url="http://mock-adnetwork:8080/networks/meta",
+                auth_token=SecretStr("meta-token"),
+                rps=50,
+            ),
+            "tiktok": NetworkConfig(
+                broker_url="amqp://guest:guest@rabbitmq-tiktok:5672/",
+                api_base_url="http://mock-adnetwork:8080/networks/tiktok",
+                auth_token=SecretStr("tiktok-token"),
+                rps=50,
+            ),
+            "google": NetworkConfig(
+                broker_url="amqp://guest:guest@rabbitmq-google:5672/",
+                api_base_url="http://mock-adnetwork:8080/networks/google",
+                auth_token=SecretStr("google-token"),
+                rps=30,
+            ),
+        }
+    )
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # env_nested_delimiter lets nested fields be set as ADNETWORK__DELIVERY_LIMIT etc.
+    # nested_model_default_partial_update merges an env override onto the default instance
+    # instead of replacing it, so ADNETWORK__NETWORKS__GOOGLE__RPS sets one field and leaves
+    # the rest (and the other networks) untouched. Needs direct default instances, not factories.
+    # the flat fields below keep their names so compose's DATABASE_URL / RABBITMQ_URL work.
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        extra="ignore",
+        env_nested_delimiter="__",
+        nested_model_default_partial_update=True,
+    )
 
     # postgresql+asyncpg://user:pass@host:port/db
     database_url: str = "postgresql+asyncpg://attribution:attribution@localhost:5432/attribution"
@@ -15,13 +92,15 @@ class Settings(BaseSettings):
     rabbitmq_url: str = "amqp://guest:guest@localhost:5672/"
 
     # ingest queue names are <prefix>.<record-type>s (ingest.clicks / installs / events).
-    # declared by the messaging client's start(); see messaging.ingest.
     ingest_queue_prefix: str = "ingest"
 
-    # poison-message cap. quorum queues count deliveries; after this many failed
-    # attempts the broker dead-letters the message to <queue>.dlq instead of
-    # redelivering forever
+    # poison-message cap. quorum queues count deliveries; after this many failed attempts
+    # the broker dead-letters the message to <queue>.dlq instead of redelivering forever.
     ingest_delivery_limit: int = 20
+
+    # direct instance (not default_factory) so nested_model_default_partial_update can merge
+    # per-field env overrides down into adnetwork.networks; see AdNetworkSettings.networks.
+    adnetwork: AdNetworkSettings = AdNetworkSettings()
 
 
 settings = Settings()

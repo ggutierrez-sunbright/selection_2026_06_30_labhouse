@@ -3,7 +3,7 @@
 same client both ways: the api publishes through it, the matcher takes its broker to subscribe
 no module-level instance: each entry point builds its own with build_ingest_client and owns its lifecycle
 (the api on app.state, the matcher, provisioner, and tests in their own scope)
-provision is the console-script entry (provision-queues): build a client, declare the queues, exit
+provision is the console-script entry (provision-ingest-queues): build a client, declare the queues, exit
 provisioning is optional for correctness:
 - the api declares on start()
 - the matcher declares on startup

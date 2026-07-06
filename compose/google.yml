@@ -1,0 +1,12 @@
+# google's own delivery broker. one broker per network for isolation
+services:
+  rabbitmq-google:
+    image: rabbitmq:4-management
+    ports:
+      - "5675:5672"
+      - "15675:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

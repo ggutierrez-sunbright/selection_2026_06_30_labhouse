@@ -53,7 +53,7 @@ downgrade:  ## revert the last migration
 	uv run alembic downgrade -1
 
 queues:  ## declare the ingest queues on the running broker
-	uv run provision-queues
+	uv run provision-ingest-queues
 
 db-up:  ## start Postgres
 	docker compose up -d postgres

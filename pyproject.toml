@@ -20,7 +20,8 @@ dependencies = [
 ]
 
 [project.scripts]
-provision-queues = "attribution_engine.messaging.ingest.client:provision"
+provision-ingest-queues = "attribution_engine.messaging.ingest.client:provision"
+provision-adnetwork-queues = "attribution_engine.messaging.adnetwork.client:provision"
 
 [build-system]
 requires = ["uv_build>=0.9.8,<0.10.0"]

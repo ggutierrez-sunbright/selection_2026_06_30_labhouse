@@ -6,9 +6,10 @@ with quorum queues we can let rabbit track how many times a message was delivere
 when it reaches the delivery limit, it is sent to dlq
 """
 
-from faststream.rabbit import QueueType, RabbitQueue
+from faststream.rabbit import RabbitQueue
 
 from ...config import settings
+from ..queues import quorum_queue_with_dlq
 from .schemas import RecordType
 
 
@@ -20,24 +21,13 @@ def dlq_name(record_type: RecordType) -> str:
     return f"{queue_name(record_type)}.dlq"
 
 
-INGEST_DLQS: dict[RecordType, RabbitQueue] = {
-    record_type: RabbitQueue(dlq_name(record_type), queue_type=QueueType.QUORUM, durable=True)
-    for record_type in RecordType
-}
-
-# main queues. quorum + delivery-limit + dead-letter route to the matching dlq
-# every connector redeclares these idempotently (publisher and subscribers)
-# redeclaring with same args is a no-op
-INGEST_QUEUES: dict[RecordType, RabbitQueue] = {
-    record_type: RabbitQueue(
-        queue_name(record_type),
-        queue_type=QueueType.QUORUM,
-        durable=True,
-        arguments={
-            "x-dead-letter-exchange": "",
-            "x-dead-letter-routing-key": dlq_name(record_type),
-            "x-delivery-limit": settings.ingest_delivery_limit,
-        },
+# main + dlq per event type, from the shared helper. every connector redeclares these
+# idempotently (publisher and subscribers); redeclaring with the same args is a no-op.
+_topology = {
+    record_type: quorum_queue_with_dlq(
+        queue_name(record_type), dlq_name(record_type), delivery_limit=settings.ingest_delivery_limit
     )
     for record_type in RecordType
 }
+INGEST_QUEUES: dict[RecordType, RabbitQueue] = {rt: main for rt, (main, _dlq) in _topology.items()}
+INGEST_DLQS: dict[RecordType, RabbitQueue] = {rt: dlq for rt, (_main, dlq) in _topology.items()}

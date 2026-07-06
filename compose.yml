@@ -3,4 +3,9 @@ include:
   - compose/data.yml
   - compose/ingest.yml
   - compose/matcher.yml
+  # network delivery brokers: one rabbitmq each + workers when we get to it
+  - compose/meta.yml
+  - compose/tiktok.yml
+  - compose/google.yml
+  # harness for testing and development
   - compose/provided.yml
