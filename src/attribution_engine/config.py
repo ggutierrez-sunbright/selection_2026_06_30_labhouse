@@ -1,4 +1,4 @@
-from pydantic import BaseModel, RootModel, SecretStr
+from pydantic import BaseModel, Field, RootModel, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .messaging.adnetwork.schemas import Network
@@ -68,6 +68,34 @@ class AdNetworkSettings(BaseModel):
     )
 
 
+class MatcherSettings(BaseModel):
+    """attribution window + verdict knobs, kept out of code so they're tunable."""
+
+    # an install can only match a click that precedes it by at most this long.
+    # bounds the candidate lookup and the join. PLACEHOLDER - size from the natural click->install
+    attribution_window_hours: int = 72
+
+    # two knobs, not one: threshold = is the best candidate good enough
+    # margin = does it clearly beat the second.
+    match_threshold: float = 0.5
+    match_margin: float = 0.1
+
+    # last-touch tiebreak: when the top candidates tie on confidence (would-be ambiguous),
+    # credit the most-recent click if it precedes the runner-up by at least this many hours.
+    # os+model+ip is a fingerprint many devices share, so same-signal clicks are common and
+    # unbreakable by score; recency is the discriminator (see experiments/). clicks closer
+    # than this stay genuinely ambiguous. set very high to disable and keep pure ambiguous.
+    recency_tiebreak_hours: float = 1.0
+
+    # scorer weights (relative; normalized by their sum).
+    # os_version is a reliable cross-signal
+    weight_os_version: float = 0.5
+    # device_model only matches on android
+    weight_device_model: float = 0.35
+    # ip is a weak tiebreak.
+    weight_ip: float = 0.15
+
+
 class Settings(BaseSettings):
     # env_nested_delimiter lets nested fields be set as ADNETWORK__DELIVERY_LIMIT etc.
     # nested_model_default_partial_update merges an env override onto the default instance
@@ -101,6 +129,7 @@ class Settings(BaseSettings):
     # direct instance (not default_factory) so nested_model_default_partial_update can merge
     # per-field env overrides down into adnetwork.networks; see AdNetworkSettings.networks.
     adnetwork: AdNetworkSettings = AdNetworkSettings()
+    matcher: MatcherSettings = Field(default_factory=MatcherSettings)
 
 
 settings = Settings()
