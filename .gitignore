@@ -1,2 +1,6 @@
 __pycache__
 .pytest_cache
+
+# experiment output (generated verdict dumps + report, notebook checkpoints)
+experiments/out/
+.ipynb_checkpoints

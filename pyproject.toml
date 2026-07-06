@@ -39,6 +39,11 @@ dev = [
     "pytest-xdist>=3.8.0",
     "ruff>=0.15.20",
 ]
+notebook = [
+    "jupyter>=1.1.1",
+    "matplotlib>=3.11.0",
+    "pandas>=3.0.3",
+]
 
 
 # ---------------------------------------------------------------------------
@@ -50,7 +55,7 @@ target-version = "py314"
 src = ["src", "tests"]
 # Keep vendored agent skill scripts out of our quality gates. force-exclude
 # makes this hold even when pre-commit passes file paths explicitly.
-extend-exclude = ["alembic", "mock-adnetwork", "replay"]
+extend-exclude = ["alembic", "mock-adnetwork", "replay", "experiments"]
 force-exclude = true
 
 [tool.ruff.lint]
