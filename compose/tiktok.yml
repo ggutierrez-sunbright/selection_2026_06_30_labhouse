@@ -1,4 +1,4 @@
-# tiktok's own delivery broker. one broker per network for isolation
+# tiktok's delivery lane: its own broker + its worker pool.
 services:
   rabbitmq-tiktok:
     image: rabbitmq:4-management
@@ -10,3 +10,18 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # reads adnetwork.tiktok.conversions, renders each conversion for tiktok and POSTs it.
+  # scale the pool with: docker compose up --scale worker-tiktok=N
+  worker-tiktok:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: uv run faststream run attribution_engine.fanout.worker:create_app --factory
+    environment:
+      FANOUT_NETWORK: tiktok
+    depends_on:
+      rabbitmq-tiktok:
+        condition: service_healthy
+      mock-adnetwork:
+        condition: service_started

@@ -11,7 +11,7 @@ dependencies = [
     "alembic>=1.18.5",
     "asyncpg>=0.31.0",
     "fastapi>=0.139.0",
-    "faststream[rabbit]>=0.7.1",
+    "faststream[rabbit,cli]>=0.7.1",
     "httpx>=0.28.1",
     "pydantic>=2.13.4",
     "pydantic-settings>=2.14.2",
@@ -23,6 +23,11 @@ dependencies = [
 [project.scripts]
 provision-ingest-queues = "attribution_engine.messaging.ingest.client:provision"
 provision-adnetwork-queues = "attribution_engine.messaging.adnetwork.client:provision"
+
+[project.optional-dependencies]
+notebook = [
+    "scipy>=1.18.0",
+]
 
 [build-system]
 requires = ["uv_build>=0.9.8,<0.10.0"]

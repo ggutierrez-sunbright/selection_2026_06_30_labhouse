@@ -1,4 +1,4 @@
-# google's own delivery broker. one broker per network for isolation
+# google's delivery lane: its own broker + its worker pool.
 services:
   rabbitmq-google:
     image: rabbitmq:4-management
@@ -10,3 +10,18 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # reads adnetwork.google.conversions, renders each conversion for google and POSTs it.
+  # scale the pool with: docker compose up --scale worker-google=N
+  worker-google:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: uv run faststream run attribution_engine.fanout.worker:create_app --factory
+    environment:
+      FANOUT_NETWORK: google
+    depends_on:
+      rabbitmq-google:
+        condition: service_healthy
+      mock-adnetwork:
+        condition: service_started

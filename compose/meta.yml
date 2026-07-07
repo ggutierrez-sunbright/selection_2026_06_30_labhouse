@@ -1,4 +1,4 @@
-# meta's own delivery broker. one broker per network for isolation
+# meta's delivery lane: its own broker + its worker pool.
 services:
   rabbitmq-meta:
     image: rabbitmq:4-management
@@ -10,3 +10,18 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # reads adnetwork.meta.conversions, renders each conversion for meta and POSTs it.
+  # scale the pool with: docker compose up --scale worker-meta=N
+  worker-meta:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: uv run faststream run attribution_engine.fanout.worker:create_app --factory
+    environment:
+      FANOUT_NETWORK: meta
+    depends_on:
+      rabbitmq-meta:
+        condition: service_healthy
+      mock-adnetwork:
+        condition: service_started
