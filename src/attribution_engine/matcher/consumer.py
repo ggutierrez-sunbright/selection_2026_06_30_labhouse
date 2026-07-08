@@ -1,5 +1,6 @@
 """
-Attribution matcher: consumer entry point for the three ingest queues.
+attribution matcher:
+consumer entry point for the three ingest queues.
 
 subscribe to the ingest queues (clicks, installs, events)
 an on-startup hook declares the queues and dlqs, so queues are self-provisioned
@@ -26,11 +27,17 @@ from typing import Annotated
 from faststream import AckPolicy, Context, ContextRepo, Depends, FastStream
 
 from ..config import settings
+from ..conversions.build import InAppEvent
+from ..conversions.store import ConversionStore
+from ..conversions.store_pg import build_conversion_store
+from ..conversions.trigger import fire_for_event, fire_for_settled_install
 from ..db import Database, build_database
+from ..messaging.adnetwork.publisher import ConversionPublisher, build_conversion_publisher
 from ..messaging.ingest.client import build_ingest_client
 from ..messaging.ingest.queues import INGEST_QUEUES
 from ..messaging.ingest.schemas import ClickIn, EventIn, InstallIn, RecordType
 from .fingerprint import install_fingerprint, parse_click
+from .models import Verdict
 from .scoring import attribute, build_gates, build_scorers
 from .store import MatchStore
 from .store_pg import build_pg_store
@@ -45,15 +52,19 @@ broker = consumer.broker
 
 @asynccontextmanager
 async def lifespan(context: ContextRepo) -> AsyncIterator[None]:
-    """Own the DB connection pool for the app's lifetime and register it in the context, so the
-    handlers reach it by injection (``Context``) rather than a module global. Setup runs before
-    the broker connects, teardown after it closes."""
+    """Own the DB pool and the conversion publisher for the app's lifetime and register them in the context,
+    Under the fan-out design the matcher also holds the per-network broker connections the publisher owns.
+    Setup runs before the ingest broker connects, teardown after it closes."""
     database = build_database()
     await database.start()
     context.set_global("database", database)
+    publisher = build_conversion_publisher()
+    await publisher.start()
+    context.set_global("publisher", publisher)
     try:
         yield
     finally:
+        await publisher.stop()
         await database.stop()
 
 
@@ -68,27 +79,35 @@ _RECENCY = timedelta(hours=_M.recency_tiebreak_hours)
 
 
 def get_store(database: Annotated[Database, Context()]) -> MatchStore:
-    """MatchStore provider injected into the handlers via ``Depends``. The store is a thin,
-    stateless wrapper over the pooled ``Database`` the lifespan put in the context."""
+    """MatchStore provider injected into the handlers via Depends
+    The store is a thin, stateless wrapper over the pooled Database the lifespan put in the context"""
     return build_pg_store(database)
+
+
+def get_conv_store(database: Annotated[Database, Context()]) -> ConversionStore:
+    """ConversionStore provider for the fan-out trigger
+    """
+    return build_conversion_store(database)
 
 
 @app.after_startup
 async def ensure_topology() -> None:
-    """Declare the DLQs (and redeclare the mains idempotently) once the broker is connected."""
+    """Declare the DLQs (and redeclare the mains idempotently) once the broker is connected"""
     await consumer.declare()
 
 
 @broker.subscriber(INGEST_QUEUES[RecordType.CLICK], ack_policy=AckPolicy.NACK_ON_ERROR)
-async def on_click(click: ClickIn, store: Annotated[MatchStore, Depends(get_store, cast=False)]) -> None:
-    """A landing-page click. Records its fingerprint, then re-attributes any install it may
-    belong to but arrived too late for - the backward half of the join.
+async def on_click(
+    click: ClickIn,
+    store: Annotated[MatchStore, Depends(get_store, cast=False)],
+    conv_store: Annotated[ConversionStore, Depends(get_conv_store, cast=False)],
+    publisher: Annotated[ConversionPublisher, Context()],
+) -> None:
+    """triggered on click
+    records its fingerprint, then re-attributes any install it may belong to but arrived too late
 
-    A click is normally delivered before its install, so the loop below is usually empty. But
-    delivery can reorder: a click can land *after* an install whose `ts` it still precedes. That
-    install was scored without this click and may be wrong - it could have settled `organic` for
-    lack of a candidate, or, because of the last-touch tiebreak, this click can be the new most
-    recent winner. So every candidate install is re-scored against the now-complete click set.
+    unless we're dealing with a late click, the for loop is empty. but if there's a late click
+    it could be attributed to an install (with more recent ts) already sitting in the db
     """
     logger.info("click received id=%s ts=%s", click.click_id, click.ts.isoformat())
     fp = parse_click(click.click_id, click.ts, click.ip, click.user_agent)
@@ -111,15 +130,26 @@ async def on_click(click: ClickIn, store: Annotated[MatchStore, Depends(get_stor
                 result.winning_click_id,
                 click.click_id,
             )
-            # TODO(fan-out): the verdict/winner changed. reconcile downstream delivery - retract a
-            # conversion sent for a now-organic install, or (re)send for a newly-web one.
+            if result.verdict == Verdict.WEB and settled.verdict != Verdict.WEB:
+                # attribution-triggered fan-out: this late click just settled the install web.
+                # replay its already-stored events (the click<->install join carries none).
+                await fire_for_settled_install(settled.install.id, publisher, conv_store)
+            # NOTE(attribution retraction): a flip AWAY from web (web -> organic/ambiguous)
+            # cannot un-send a conversion the networks already dedup-accepted as they expose no delete
+            # Documented limitation, not handled here; web-ward flips are the common case.
 
 
 @broker.subscriber(INGEST_QUEUES[RecordType.INSTALL], ack_policy=AckPolicy.NACK_ON_ERROR)
-async def on_install(install: InstallIn, store: Annotated[MatchStore, Depends(get_store, cast=False)]) -> None:
-    """An app install. Fetches candidate clicks, scores them, writes the verdict - the forward
-    half of the join. All of an install's clicks precede it, so at arrival the candidate set is
-    complete except for clicks still in flight (recovered later by `on_click`)."""
+async def on_install(
+    install: InstallIn,
+    store: Annotated[MatchStore, Depends(get_store, cast=False)],
+    conv_store: Annotated[ConversionStore, Depends(get_conv_store, cast=False)],
+    publisher: Annotated[ConversionPublisher, Context()],
+) -> None:
+    """triggered on app install
+    fetches candidate clicks, scores them, writes the verdict
+    all of an install's clicks precede it, so at arrival the candidate set is complete except for clicks still in flight
+    """
     logger.info("install received id=%s device=%s ts=%s", install.install_id, install.device_id, install.ts.isoformat())
     fp = install_fingerprint(
         install.install_id, install.ts, install.platform, install.os_version, install.device_model, install.ip
@@ -128,13 +158,33 @@ async def on_install(install: InstallIn, store: Annotated[MatchStore, Depends(ge
     candidates = await store.candidate_clicks(fp, _WINDOW)
     result = attribute(fp, candidates, _GATES, _SCORERS, _M.match_threshold, _M.match_margin, recency_margin=_RECENCY)
     await store.save_attribution(install.install_id, result)
-    # TODO(fan-out): if result.verdict is WEB, this install's buffered events can now be delivered.
+    if result.verdict == Verdict.WEB:
+        # attribution-triggered fan-out: the install settled web, so replay any events already
+        # stored for its device (events arriving later come via on_event)
+        # redundant on a duplicate install delivery but dedupe-safe via the stable event_id.
+        await fire_for_settled_install(install.install_id, publisher, conv_store)
 
 
 @broker.subscriber(INGEST_QUEUES[RecordType.EVENT], ack_policy=AckPolicy.NACK_ON_ERROR)
-async def on_event(event: EventIn) -> None:
-    """A raw in-app event. Stored now; forwarded once its install settles as `web`."""
+async def on_event(
+    event: EventIn,
+    conv_store: Annotated[ConversionStore, Depends(get_conv_store, cast=False)],
+    publisher: Annotated[ConversionPublisher, Context()],
+) -> None:
+    """trigerred by a raw in-app event
+    already stored by ingest (raw_events). here we try the event-triggered part of the fan-out join:
+    if the device's install is already web and the event is in the forward window, fan it out now
+    otherwise it stays stored and a later web flip replays it via on_install / on_click (the attribution-triggered part)
+    """
     logger.info("event received id=%s device=%s name=%s", event.event_id, event.device_id, event.event_name)
-    # TODO(attribution): store event; if the device's install is already `web`, trigger fan-out.
-    # note the verdict is revisable (see on_click), so an event fanned out on a `web` verdict must
-    # be retractable if a late click later flips that install away from `web`.
+    attribution = await conv_store.device_attribution(event.device_id)
+    in_app = InAppEvent(
+        event_id=event.event_id,
+        device_id=event.device_id,
+        event_name=event.event_name,
+        ts=event.ts,
+        revenue=event.revenue,
+        currency=event.currency,
+        properties=event.properties or {},
+    )
+    await fire_for_event(in_app, attribution, publisher, conv_store)

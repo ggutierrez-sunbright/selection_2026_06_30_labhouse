@@ -157,7 +157,12 @@ class PgMatchStore:
                     .limit(1)
                 )
             ).first()
-            if current is not None and current.verdict == result.verdict and current.winning_click_id == result.winning_click_id:
+            unchanged = (
+                current is not None
+                and current.verdict == result.verdict
+                and current.winning_click_id == result.winning_click_id
+            )
+            if unchanged:
                 return
 
             attribution_id = (

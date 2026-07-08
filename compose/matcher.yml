@@ -13,3 +13,11 @@ services:
         condition: service_healthy
       rabbitmq-ingest:
         condition: service_healthy
+      # inline (A1) fan-out: the matcher's publisher opens a connection to each network broker on
+      # startup, so they must be up first (same brokers the delivery workers use).
+      rabbitmq-meta:
+        condition: service_healthy
+      rabbitmq-tiktok:
+        condition: service_healthy
+      rabbitmq-google:
+        condition: service_healthy

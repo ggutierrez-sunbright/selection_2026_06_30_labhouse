@@ -75,6 +75,11 @@ class MatcherSettings(BaseModel):
     # bounds the candidate lookup and the join. PLACEHOLDER - size from the natural click->install
     attribution_window_hours: int = 72
 
+    # fan-out window (README section 4): an in-app event is forwarded only when its event_ts is
+    # within this many days AFTER the install. later events are stored, never forwarded. business
+    # rule, not wall-clock, so it prunes the fetch query and stays replay-safe (no now() in it).
+    forward_window_days: int = 30
+
     # two knobs, not one: threshold = is the best candidate good enough
     # margin = does it clearly beat the second.
     match_threshold: float = 0.5

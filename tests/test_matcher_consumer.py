@@ -44,6 +44,23 @@ IOS_INSTAGRAM = (
 )
 
 
+class _StubPublisher:
+    """no-op stand-in for the conversion publisher: these tests assert the attribution plumbing,
+    not fan-out, and the real publisher would dial the per-network brokers (docker hostnames not
+    resolvable from the host test run)."""
+
+    async def start(self) -> None: ...
+    async def stop(self) -> None: ...
+    async def publish(self, conversion: object) -> None: ...
+
+
+@pytest.fixture(autouse=True)
+def stub_publisher(monkeypatch: pytest.MonkeyPatch) -> None:
+    """swap the publisher the lifespan builds for a no-op, so TestApp's lifespan doesn't try to
+    connect to the network brokers. fan-out delivery is covered by the unit trigger tests + e2e."""
+    monkeypatch.setattr(c, "build_conversion_publisher", lambda *a, **k: _StubPublisher())
+
+
 @pytest.fixture
 async def clean(database: Database) -> None:
     """Clear the matcher-derived tables so each test's candidate set is only what it seeds.
@@ -81,9 +98,15 @@ def _click_msg(click_id: str) -> ClickIn:
 
 
 async def _verdict(database: Database, install_id: str) -> InstallAttribution | None:
+    # append-only log: the current verdict is the latest decision row (highest id).
     async with database.session() as s:
         return (
-            await s.execute(select(InstallAttribution).where(InstallAttribution.install_id == install_id))
+            await s.execute(
+                select(InstallAttribution)
+                .where(InstallAttribution.install_id == install_id)
+                .order_by(InstallAttribution.id.desc())
+                .limit(1)
+            )
         ).scalar_one_or_none()
 
 
