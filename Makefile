@@ -5,6 +5,7 @@ DATABASE_URL ?= postgresql+asyncpg://attribution:attribution@localhost:5433/attr
 export DATABASE_URL
 
 .PHONY: help sync fmt fmt-check lint typecheck test test-integration e2e \
+        replay attribution-report db-reset \
         migration migrate downgrade queues db-up db-down up down
 
 help:  ## show this help
@@ -37,10 +38,43 @@ test-integration: db-up  ## in-process integration tests against a live Postgres
 	@until docker compose exec -T rabbitmq-ingest rabbitmq-diagnostics -q ping >/dev/null 2>&1; do sleep 1; done
 	uv run pytest -m integration
 
-e2e:  ## TODO real e2e: compose up --build -> replay/feed.py -> assert each mock /received
-	@echo "e2e not implemented yet - needs fan-out/delivery to assert against the mock ledgers."
-	@echo "Plan: docker compose up --build; run replay/feed.py (dupes/chaos on); assert /networks/<net>/received is exactly-once; compose down."
-	@exit 1
+# tunables for the e2e / replay flow
+RATE ?= 200
+LIMIT ?= 5000
+DUP_RATE ?= 0.1
+OUT_OF_ORDER ?= 20
+LATE_CLICKS ?= 0.1
+
+e2e: db-reset  ## clean DB, rebuild+up the stack, replay a bounded stream, report attribution
+	docker compose up --build -d
+	@echo "waiting for ingest api (it runs alembic upgrade head on startup)..."
+	@until curl -sf -o /dev/null http://localhost:9000/health 2>/dev/null; do sleep 1; done
+	@$(MAKE) replay
+	@echo "letting the matcher drain the ingest queues..."
+	@sleep 5
+	@$(MAKE) attribution-report
+	@echo "NOTE: fan-out to the mock networks is not wired yet (event trigger unbuilt),"
+	@echo "      so /networks/<net>/received assertions land once steps 3-6 are in."
+
+replay:  ## stream the CSVs at the ingest api: make replay [RATE=.. LIMIT=.. DUP_RATE=.. OUT_OF_ORDER=.. LATE_CLICKS=..]
+	python3 replay/feed.py --data-dir data --target http://localhost:9000/ingest \
+		--rate $(RATE) --limit $(LIMIT) --duplicate-rate $(DUP_RATE) \
+		--out-of-order $(OUT_OF_ORDER) --late-clicks $(LATE_CLICKS)
+
+attribution-report:  ## raw-row counts + the current (latest-wins) verdict distribution
+	@docker compose exec -T postgres psql -U attribution -d attribution -P pager=off \
+		-c "SELECT 'raw_clicks' AS table, count(*) FROM raw_clicks \
+		     UNION ALL SELECT 'raw_installs', count(*) FROM raw_installs \
+		     UNION ALL SELECT 'raw_events', count(*) FROM raw_events \
+		     UNION ALL SELECT 'attribution_decisions (append-only rows)', count(*) FROM install_attributions;" \
+		-c "SELECT verdict AS current_verdict, count(*) FROM ( \
+		      SELECT DISTINCT ON (install_id) verdict \
+		      FROM install_attributions ORDER BY install_id, id DESC \
+		    ) latest GROUP BY verdict ORDER BY count DESC;"
+
+db-reset: db-down db-up  ## wipe volumes and bring Postgres back up clean
+	@echo "waiting for postgres..."
+	@until docker compose exec -T postgres pg_isready -U attribution -d attribution >/dev/null 2>&1; do sleep 1; done
 
 migration:  ## autogenerate a migration: make migration name=<slug>
 	@test -n "$(name)" || { echo "usage: make migration name=<slug>"; exit 1; }

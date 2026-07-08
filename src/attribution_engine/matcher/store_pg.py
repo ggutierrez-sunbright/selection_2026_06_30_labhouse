@@ -1,20 +1,20 @@
-"""Postgres-backed ``MatchStore``: the concrete persistence the matcher wires at startup.
+"""Postgres-backed MatchStore
 
-Structurally satisfies the ``MatchStore`` protocol (store.py). Each method is its own
-short transaction on a session from the shared ``Database`` pool - the consumer re-runs the
-whole handler on failure and every write is idempotent, so per-method commits are safe.
+satisfies the MatchStore protocol (store.py)
+Each method is its own short transaction on a session from the shared Database pool
+the consumer re-runs the whole handler on failure and every write is idempotent, so per-method commits are safe
 
-The two fingerprint tables are symmetric (click_fingerprints / install_fingerprints), so the
-two lookups are mirror queries: bound by platform + an event_ts window, coarse on purpose.
-os_major is in the index but deliberately NOT an equality filter - the OS can change between
-click and install, and OsVersionScorer already handles a major mismatch. Bots are excluded
-from candidate clicks (stored for audit, never matched).
+The two fingerprint tables are symmetric (click_fingerprints / install_fingerprints),
+so the two lookups are mirror queries: bound by platform + an event_ts window
+os_major is in the index but deliberately NOT an equality filter (the OS can change between
+click and install, and OsVersionScorer already handles a major mismatch)
+bots are excluded from candidate clicks (stored for audit, never matched)
 """
 
 from datetime import timedelta
 from decimal import Decimal
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from ..db import Database
@@ -112,9 +112,20 @@ class PgMatchStore:
         return [_click_fp(r) for r in rows]
 
     async def settled_installs_for(self, click: Fingerprint, window: timedelta) -> list[SettledInstall]:
+        # DISTINCT ON keeps the latest decision (highest id) per install - the current verdict.
+        latest = (
+            select(
+                InstallAttribution.install_id,
+                InstallAttribution.verdict,
+                InstallAttribution.winning_click_id,
+            )
+            .distinct(InstallAttribution.install_id)
+            .order_by(InstallAttribution.install_id, InstallAttribution.id.desc())
+            .subquery()
+        )
         stmt = (
-            select(InstallFingerprint, InstallAttribution)
-            .outerjoin(InstallAttribution, InstallAttribution.install_id == InstallFingerprint.install_id)
+            select(InstallFingerprint, latest.c.verdict, latest.c.winning_click_id)
+            .outerjoin(latest, latest.c.install_id == InstallFingerprint.install_id)
             .where(
                 InstallFingerprint.platform == click.platform,
                 InstallFingerprint.event_ts >= click.event_ts,
@@ -126,42 +137,47 @@ class PgMatchStore:
         return [
             SettledInstall(
                 install=_install_fp(inst),
-                verdict=attr.verdict if attr is not None else Verdict.PENDING,
-                winning_click_id=attr.winning_click_id if attr is not None else None,
+                # no decision row yet -> the install is unprocessed -> PENDING (never a stored value).
+                verdict=verdict if verdict is not None else Verdict.PENDING,
+                winning_click_id=winning_click_id,
             )
-            for inst, attr in rows
+            for inst, verdict, winning_click_id in rows
         ]
 
     async def save_attribution(self, install_id: str, result: Attribution) -> None:
-        resolved_at = func.now() if result.verdict != Verdict.PENDING else None
-        verdict_ins = (
-            pg_insert(InstallAttribution)
-            .values(
-                install_id=install_id,
-                verdict=result.verdict,
-                winning_click_id=result.winning_click_id,
-                resolved_at=resolved_at,
-            )
-            .on_conflict_do_update(
-                index_elements=[InstallAttribution.install_id],
-                set_={
-                    "verdict": result.verdict,
-                    "winning_click_id": result.winning_click_id,
-                    "resolved_at": resolved_at,
-                    "updated_at": func.now(),
-                },
-            )
-        )
+        """append a superseding decision row (never patch in place). idempotent: an unchanged
+        verdict/winner - a redelivery or replay of the same computation - appends nothing, so the
+        log records only real decision changes and re-running a handler is safe."""
         async with self._db.session() as s:
-            await s.execute(verdict_ins)
-            # edges are overwritten, not appended: re-attribution rewrites the qualifying set.
-            await s.execute(delete(AttributionEdge).where(AttributionEdge.install_id == install_id))
+            current = (
+                await s.execute(
+                    select(InstallAttribution.verdict, InstallAttribution.winning_click_id)
+                    .where(InstallAttribution.install_id == install_id)
+                    .order_by(InstallAttribution.id.desc())
+                    .limit(1)
+                )
+            ).first()
+            if current is not None and current.verdict == result.verdict and current.winning_click_id == result.winning_click_id:
+                return
+
+            attribution_id = (
+                await s.execute(
+                    pg_insert(InstallAttribution)
+                    .values(
+                        install_id=install_id,
+                        verdict=result.verdict,
+                        winning_click_id=result.winning_click_id,
+                    )
+                    .returning(InstallAttribution.id)
+                )
+            ).scalar_one()
+            # edges are frozen to this decision (attribution_id): a later decision appends its own set.
             if result.edges:
                 await s.execute(
                     pg_insert(AttributionEdge),
                     [
                         {
-                            "install_id": install_id,
+                            "attribution_id": attribution_id,
                             "click_id": e.click_id,
                             "confidence": Decimal(str(round(e.confidence, 3))),
                             "is_winner": e.click_id == result.winning_click_id,

@@ -4,7 +4,7 @@ Run with:  DATABASE_URL=... pytest -m integration
 
 Covers the DB-specific behaviour the pure verdict tests (test_matcher.py) can't: the coarse
 candidate window, bot exclusion, the backward late-click lookup, and that re-attribution
-overwrites (never appends) the verdict row and its edges.
+appends a superseding decision (never patches in place) while an unchanged verdict is a no-op.
 """
 
 import uuid
@@ -98,7 +98,7 @@ async def test_settled_installs_for_finds_late_click_target(database: Database, 
     assert match.winning_click_id is None
 
 
-async def test_save_attribution_overwrites_verdict_and_edges(database: Database, store: PgMatchStore) -> None:
+async def test_save_attribution_appends_superseding_decision(database: Database, store: PgMatchStore) -> None:
     tag = uuid.uuid4()
     install_id = f"i-{tag}"
     click_id = f"c-{tag}"
@@ -107,24 +107,54 @@ async def test_save_attribution_overwrites_verdict_and_edges(database: Database,
 
     # first pass: organic, no edges.
     await store.save_attribution(install_id, Attribution(Verdict.ORGANIC, None, ()))
-    # late click flips it to web with one winning edge; must overwrite, not append.
+    # late click flips it to web with one winning edge; appends a NEW decision, keeps the old one.
     await store.save_attribution(
         install_id,
         Attribution(Verdict.WEB, click_id, (ScoredEdge(click_id, T0, 0.875),)),
     )
 
     async with database.session() as s:
-        attr = (
-            await s.execute(select(InstallAttribution).where(InstallAttribution.install_id == install_id))
-        ).scalar_one()
+        decisions = (
+            (
+                await s.execute(
+                    select(InstallAttribution)
+                    .where(InstallAttribution.install_id == install_id)
+                    .order_by(InstallAttribution.id)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        # edges hang off the winning (latest) decision, frozen to it.
+        latest = decisions[-1]
         edges = (
-            (await s.execute(select(AttributionEdge).where(AttributionEdge.install_id == install_id))).scalars().all()
+            (await s.execute(select(AttributionEdge).where(AttributionEdge.attribution_id == latest.id)))
+            .scalars()
+            .all()
         )
 
-    assert attr.verdict is Verdict.WEB
-    assert attr.winning_click_id == click_id
-    assert attr.resolved_at is not None
-    assert len(edges) == 1  # organic pass left zero; web pass replaced with exactly one
+    # both decisions survive: history is append-only, newest wins.
+    assert [d.verdict for d in decisions] == [Verdict.ORGANIC, Verdict.WEB]
+    assert latest.winning_click_id == click_id
+    assert len(edges) == 1  # organic decision carried zero edges; the web decision has exactly one
     assert edges[0].click_id == click_id
     assert edges[0].is_winner is True
     assert float(edges[0].confidence) == 0.875
+
+
+async def test_save_attribution_is_idempotent_on_unchanged_verdict(database: Database, store: PgMatchStore) -> None:
+    tag = uuid.uuid4()
+    install_id = f"i-{tag}"
+    await _seed_raw_install(database, install_id)
+
+    # same computation replayed / redelivered: only the first appends a decision row.
+    for _ in range(3):
+        await store.save_attribution(install_id, Attribution(Verdict.ORGANIC, None, ()))
+
+    async with database.session() as s:
+        decisions = (
+            (await s.execute(select(InstallAttribution).where(InstallAttribution.install_id == install_id)))
+            .scalars()
+            .all()
+        )
+    assert len(decisions) == 1  # unchanged verdict never re-appends
