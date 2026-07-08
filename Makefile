@@ -5,7 +5,7 @@ DATABASE_URL ?= postgresql+asyncpg://attribution:attribution@localhost:5433/attr
 export DATABASE_URL
 
 .PHONY: help sync fmt fmt-check lint typecheck test test-integration e2e \
-        replay attribution-report db-reset \
+        replay attribution-report network-report db-reset \
         migration migrate downgrade queues db-up db-down up down
 
 help:  ## show this help
@@ -50,11 +50,12 @@ e2e: db-reset  ## clean DB, rebuild+up the stack, replay a bounded stream, repor
 	@echo "waiting for ingest api (it runs alembic upgrade head on startup)..."
 	@until curl -sf -o /dev/null http://localhost:9000/health 2>/dev/null; do sleep 1; done
 	@$(MAKE) replay
-	@echo "letting the matcher drain the ingest queues..."
-	@sleep 5
+	@echo "letting the matcher attribute + fan out, and the workers deliver..."
+	@sleep 15
 	@$(MAKE) attribution-report
-	@echo "NOTE: fan-out to the mock networks is not wired yet (event trigger unbuilt),"
-	@echo "      so /networks/<net>/received assertions land once steps 3-6 are in."
+	@$(MAKE) network-report
+	@echo "NOTE: immediate conversions (ip_ts, initial_purchase_weekly/yearly) are delivered above;"
+	@echo "      delayed trial_qualified sends sit in scheduled_conversions until the scheduler worker runs."
 
 replay:  ## stream the CSVs at the ingest api: make replay [RATE=.. LIMIT=.. DUP_RATE=.. OUT_OF_ORDER=.. LATE_CLICKS=..]
 	python3 replay/feed.py --data-dir data --target http://localhost:9000/ingest \
@@ -71,6 +72,13 @@ attribution-report:  ## raw-row counts + the current (latest-wins) verdict distr
 		      SELECT DISTINCT ON (install_id) verdict \
 		      FROM install_attributions ORDER BY install_id, id DESC \
 		    ) latest GROUP BY verdict ORDER BY count DESC;"
+
+network-report:  ## per-network delivered-conversion count (exactly-once: the three should match)
+	@for net in meta tiktok google; do \
+		n=$$(curl -s "http://localhost:8080/networks/$$net/received" -H "Authorization: Bearer admin-token" \
+			| python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d if isinstance(d,list) else d.get('events',d.get('received',d))))"); \
+		echo "  $$net delivered: $$n"; \
+	done
 
 db-reset: db-down db-up  ## wipe volumes and bring Postgres back up clean
 	@echo "waiting for postgres..."
