@@ -85,7 +85,7 @@ class TestQueueTopology:
 
 
 class TestConversion:
-    """The frozen conversion invariant: transport never mutates a minted conversion."""
+    """The frozen conversion invariant: transport never mutates a built conversion."""
 
     def test_is_frozen(self) -> None:
         conv = Conversion(

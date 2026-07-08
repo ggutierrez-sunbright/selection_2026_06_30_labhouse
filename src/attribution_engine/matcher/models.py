@@ -122,13 +122,13 @@ class InstallAttribution(Base):
 
 class ScheduledConversion(Base):
     """an immutable fact:
-    a conversion to mint and deliver later (today only trial_qualified, 3h after the trial start)
+    a conversion to build and deliver later (today only trial_qualified, 3h after the trial start)
     derived from the source trial_started event, so nothing on this row is ever patched
     its lifecycle (claimed -> delivered) lives in an append-only log (ScheduledSendEvent), never as a mutable column
 
     durable so it still fires after a crash/restart
-    self-contained: the row carries everything for the Conversion, so firing never re-reads the source event 
-    re-firing is safe (the conversion re-mints to the same stable id and the networks dedupe)
+    self-contained: the row carries everything for the Conversion, so firing never re-reads the source event
+    re-firing is safe (the conversion re-builds to the same stable id and the networks dedupe)
     the send log is an optimization to skip redundant work, not a correctness gate.
     """
 
