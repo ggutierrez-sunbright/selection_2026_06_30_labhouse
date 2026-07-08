@@ -18,8 +18,9 @@ comes from ``DATABASE_URL`` (the compose Postgres is on host port 5433):
 """
 
 from collections.abc import AsyncIterator
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
+import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -73,3 +74,41 @@ async def database(disposable_db: None) -> AsyncIterator[Database]:
     await db.start()
     yield db
     await db.stop()
+
+
+@pytest.fixture(scope="session")
+async def disposable_broker() -> AsyncIterator[None]:
+    """create a disposable <vhost>_test rabbitmq vhost for the session and point the app's rabbitmq_url at it,
+    so tests that publish to the real broker are isolated from any live consumer (the compose matcher)
+    draining the shared / vhost
+
+    uses the management http api (assumed on host port 15672, like in compose)
+    a fresh vhost grants the user no permissions, so we also grant full permissions on it
+
+    only ever creates or deletes a clearly-derived _test vhost, never the configured one
+    """
+    parts = urlsplit(settings.rabbitmq_url)
+    base_vhost = parts.path.lstrip("/")
+    test_vhost = f"{base_vhost or 'default'}_test"
+    assert test_vhost.endswith("_test") and test_vhost != base_vhost, "refusing to touch a non-test vhost"
+
+    user = parts.username or "guest"
+    password = parts.password or "guest"
+    mgmt = f"http://{parts.hostname or 'localhost'}:15672/api"
+    vpath = quote(test_vhost, safe="")
+
+    async def _mgmt(method: str, path: str, **kw: object) -> httpx.Response:
+        async with httpx.AsyncClient(auth=(user, password)) as http:
+            return await http.request(method, f"{mgmt}/{path}", **kw)  # type: ignore[arg-type]
+
+    (await _mgmt("PUT", f"vhosts/{vpath}")).raise_for_status()
+    (await _mgmt("PUT", f"permissions/{vpath}/{quote(user, safe='')}",
+                 json={"configure": ".*", "write": ".*", "read": ".*"})).raise_for_status()
+
+    original = settings.rabbitmq_url
+    settings.rabbitmq_url = urlunsplit(parts._replace(path=f"/{test_vhost}"))
+    try:
+        yield
+    finally:
+        settings.rabbitmq_url = original
+        await _mgmt("DELETE", f"vhosts/{vpath}")  # best-effort teardown

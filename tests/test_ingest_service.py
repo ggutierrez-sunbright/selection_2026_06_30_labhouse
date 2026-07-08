@@ -23,8 +23,11 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture(scope="session")
-async def ingest() -> AsyncIterator[MessagingClient]:
-    # start() connects and declares the queues (idempotent); held open for the session.
+async def ingest(disposable_broker: None) -> AsyncIterator[MessagingClient]:
+    # disposable_broker points rabbitmq_url at an isolated <vhost>_test,
+    # so a live matcher on the shared / vhost can't drain the message this test publishes and gets back
+
+    # start() connects and declares the queues (idempotent), held open for the session
     client = build_ingest_client()
     await client.start()
     yield client
