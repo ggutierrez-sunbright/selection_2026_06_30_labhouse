@@ -4,7 +4,9 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Annotated, Any
 
-from fastapi import Body, Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi import Body, Depends, FastAPI, Request, Response, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import JSONResponse
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,6 +28,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Attribution Engine - Ingest", lifespan=lifespan)
+
+
+@app.exception_handler(ValidationError)
+async def on_invalid_record(request: Request, exc: ValidationError) -> JSONResponse:
+    """the body is taken as a raw dict, so store_record validates the record schema by hand and a bad
+    one raises pydantic's ValidationError here rather than at FastAPI's boundary. map it to a 422 in one
+    place so the routes stay clean and this 422 matches the shape FastAPI emits for a malformed body.
+    include_context drops a custom validator's non-serializable ctx from the payload."""
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(exc.errors(include_context=False))})
 
 
 def get_db(request: Request) -> Database:
@@ -56,10 +67,8 @@ async def ingest(
     client: Annotated[MessagingClient, Depends(get_ingest_client)],
     response: Response,
 ) -> IngestResult:
-    try:
-        result = await store_record(session, client, payload)
-    except ValidationError as e:
-        raise HTTPException(status_code=422, detail=e.errors()) from e
+    # a schema-invalid record raises ValidationError, mapped to 422 by the app handler above.
+    result = await store_record(session, client, payload)
     # 201 = row created, 200 = duplicate (both 2xx so the harness never retries).
     response.status_code = status.HTTP_201_CREATED if result.outcome is IngestOutcome.ACCEPTED else status.HTTP_200_OK
     return result
