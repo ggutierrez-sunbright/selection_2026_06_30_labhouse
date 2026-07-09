@@ -29,10 +29,8 @@ class DeliveryError(Exception):
 
 
 class TransientDeliveryError(DeliveryError):
-    """
-    a delivery failure worth retrying (429 / 5xx / timeout / connection).
-    the decorator catches this and only this retry_after is honored as the backoff delay when the network set it.
-    """
+    """a delivery failure worth retrying (429 / 5xx / timeout / connection).
+    the decorator catches this and only this. retry_after is honored as the backoff delay when the network set one."""
 
     def __init__(self, detail: str, *, retry_after: float | None = None) -> None:
         super().__init__(detail)
@@ -47,9 +45,8 @@ class PermanentDeliveryError(DeliveryError):
 class Accepted:
     """a 200 from the network.
 
-    duplicate is the mock's own signal
-    it is informational only, we log it
-    i don't think real networks provide this info in real time, though
+    duplicate is the mock's own signal, informational only, we log it.
+    a real ad network would not surface a duplicate flag in real time.
     """
 
     duplicate: bool

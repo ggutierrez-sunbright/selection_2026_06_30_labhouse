@@ -1,6 +1,5 @@
 """scorers: weighted [0, 1] signals. combined into the candidate's confidence."""
 
-# i know re is notoriously bad for performance, but this is a compromise i'm willing to make at this stage
 import re
 from dataclasses import dataclass
 
