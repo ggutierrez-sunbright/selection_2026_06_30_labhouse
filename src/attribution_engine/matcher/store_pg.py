@@ -14,8 +14,9 @@ bots are excluded from candidate clicks (stored for audit, never matched)
 from datetime import timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import Row, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import Database
 from .fingerprint import Fingerprint
@@ -50,6 +51,51 @@ def _install_fp(row: InstallFingerprint) -> Fingerprint:
         device_brand=row.device_brand,
         device_model=row.device_model,
         ip=row.ip,
+    )
+
+
+# the (install fingerprint, verdict, winning_click_id) row settled_installs_for's query yields.
+type _SettledInstallRow = Row[tuple[InstallFingerprint, Verdict | None, str | None]]
+
+
+def _to_settled_install(row: _SettledInstallRow) -> SettledInstall:
+    install, verdict, winning_click_id = row
+    return SettledInstall(
+        install=_install_fp(install),
+        # no decision row yet -> the install is unprocessed -> PENDING (never a stored value).
+        verdict=verdict if verdict is not None else Verdict.PENDING,
+        winning_click_id=winning_click_id,
+    )
+
+
+async def _latest_decision(s: AsyncSession, install_id: str) -> Row[tuple[Verdict, str | None]] | None:
+    """the install's current decision (verdict, winner) from the append-only log, newest wins.
+    None when no decision exists yet."""
+    return (
+        await s.execute(
+            select(InstallAttribution.verdict, InstallAttribution.winning_click_id)
+            .where(InstallAttribution.install_id == install_id)
+            .order_by(InstallAttribution.id.desc())
+            .limit(1)
+        )
+    ).first()
+
+
+async def _append_edges(s: AsyncSession, attribution_id: int, result: Attribution) -> None:
+    """insert the qualifying edges frozen to this decision. a later decision appends its own set."""
+    if not result.edges:
+        return
+    await s.execute(
+        pg_insert(AttributionEdge),
+        [
+            {
+                "attribution_id": attribution_id,
+                "click_id": e.click_id,
+                "confidence": Decimal(str(round(e.confidence, 3))),
+                "is_winner": e.click_id == result.winning_click_id,
+            }
+            for e in result.edges
+        ],
     )
 
 
@@ -134,62 +180,28 @@ class PgMatchStore:
         )
         async with self._db.session() as s:
             rows = (await s.execute(stmt)).all()
-        return [
-            SettledInstall(
-                install=_install_fp(inst),
-                # no decision row yet -> the install is unprocessed -> PENDING (never a stored value).
-                verdict=verdict if verdict is not None else Verdict.PENDING,
-                winning_click_id=winning_click_id,
-            )
-            for inst, verdict, winning_click_id in rows
-        ]
+        return [_to_settled_install(r) for r in rows]
 
     async def save_attribution(self, install_id: str, result: Attribution) -> None:
         """append a superseding decision row (never patch in place). idempotent: an unchanged
-        verdict/winner - a redelivery or replay of the same computation - appends nothing, so the
+        verdict/winner, a redelivery or replay of the same computation, appends nothing, so the
         log records only real decision changes and re-running a handler is safe."""
         async with self._db.session() as s:
-            current = (
-                await s.execute(
-                    select(InstallAttribution.verdict, InstallAttribution.winning_click_id)
-                    .where(InstallAttribution.install_id == install_id)
-                    .order_by(InstallAttribution.id.desc())
-                    .limit(1)
-                )
-            ).first()
-            unchanged = (
-                current is not None
-                and current.verdict == result.verdict
-                and current.winning_click_id == result.winning_click_id
-            )
-            if unchanged:
-                return
+            current = await _latest_decision(s, install_id)
+            if current is not None and (current.verdict, current.winning_click_id) == (
+                result.verdict,
+                result.winning_click_id,
+            ):
+                return  # unchanged decision, nothing to append
 
             attribution_id = (
                 await s.execute(
                     pg_insert(InstallAttribution)
-                    .values(
-                        install_id=install_id,
-                        verdict=result.verdict,
-                        winning_click_id=result.winning_click_id,
-                    )
+                    .values(install_id=install_id, verdict=result.verdict, winning_click_id=result.winning_click_id)
                     .returning(InstallAttribution.id)
                 )
             ).scalar_one()
-            # edges are frozen to this decision (attribution_id): a later decision appends its own set.
-            if result.edges:
-                await s.execute(
-                    pg_insert(AttributionEdge),
-                    [
-                        {
-                            "attribution_id": attribution_id,
-                            "click_id": e.click_id,
-                            "confidence": Decimal(str(round(e.confidence, 3))),
-                            "is_winner": e.click_id == result.winning_click_id,
-                        }
-                        for e in result.edges
-                    ],
-                )
+            await _append_edges(s, attribution_id, result)
             await s.commit()
 
 

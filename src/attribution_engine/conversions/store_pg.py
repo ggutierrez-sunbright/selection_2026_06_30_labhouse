@@ -12,7 +12,7 @@ raw_events regardless, so denormalizing device_id onto the fingerprint would buy
 from dataclasses import asdict
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, or_, select, true
+from sqlalchemy import Row, Select, and_, or_, select, true
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from ..config import settings
@@ -52,16 +52,7 @@ class PgConversionStore:
                     .limit(1)
                 )
             ).first()
-
-        if row is None:
-            return None
-        return DeviceAttribution(
-            install_id=row.install_id,
-            install_ts=row.ts,
-            # verdict is non-null on the row, so None means the left join found no decision -> PENDING
-            verdict=row.verdict if row.verdict is not None else Verdict.PENDING,
-            winning_click_id=row.winning_click_id,
-        )
+        return _to_device_attribution(row) if row is not None else None
 
     async def events_for_install(self, install_id: str) -> list[InAppEvent]:
         async with self._db.session() as s:
@@ -72,33 +63,17 @@ class PgConversionStore:
                 return []
             # upper bound from the install ts (not now()) so the fetch is deterministic / replay-safe.
             window_end = install.ts + timedelta(days=settings.matcher.forward_window_days)
-            rows = (
-                (
-                    await s.execute(
-                        select(RawEvent)
-                        .where(
-                            RawEvent.device_id == install.device_id,
-                            RawEvent.ts >= install.ts,
-                            RawEvent.ts <= window_end,
-                        )
-                        .order_by(RawEvent.ts)
-                    )
+            windowed = (
+                select(RawEvent)
+                .where(
+                    RawEvent.device_id == install.device_id,
+                    RawEvent.ts >= install.ts,
+                    RawEvent.ts <= window_end,
                 )
-                .scalars()
-                .all()
+                .order_by(RawEvent.ts)
             )
-        return [
-            InAppEvent(
-                event_id=r.event_id,
-                device_id=r.device_id,
-                event_name=r.event_name,
-                ts=r.ts,
-                revenue=r.revenue,
-                currency=r.currency,
-                properties=r.properties or {},
-            )
-            for r in rows
-        ]
+            rows = (await s.execute(windowed)).scalars().all()
+        return [_to_in_app_event(r) for r in rows]
 
     async def schedule_send(self, send: ScheduledSend) -> None:
         # ScheduledSend fields map one to one onto the columns, so asdict fills the insert.
@@ -123,37 +98,7 @@ class PgConversionStore:
 
     async def claim_due(self, worker: str, now: datetime, batch: int) -> list[ScheduledSend]:
         lease_cutoff = now - timedelta(seconds=settings.scheduler.claim_lease_seconds)
-
-        # the latest lifecycle row for each candidate fact, correlated per row (newest id wins).
-        latest = (
-            select(ScheduledSendEvent.state, ScheduledSendEvent.at)
-            .where(
-                ScheduledSendEvent.source_event_id == ScheduledConversion.source_event_id,
-                ScheduledSendEvent.conversion_type == ScheduledConversion.conversion_type,
-            )
-            .order_by(ScheduledSendEvent.id.desc())
-            .limit(1)
-            .lateral("latest")
-        )
-        # due, and claimable: never touched, failed, or a stale claim past its lease.
-        # delivered and cancelled are terminal, so the absence of their branches drops them.
-        due = (
-            select(ScheduledConversion)
-            .outerjoin(latest, true())
-            .where(
-                ScheduledConversion.due_at <= now,
-                or_(
-                    latest.c.state.is_(None),
-                    latest.c.state == SendState.FAILED,
-                    and_(latest.c.state == SendState.CLAIMED, latest.c.at <= lease_cutoff),
-                ),
-            )
-            .order_by(ScheduledConversion.due_at)
-            .limit(batch)
-            # lock only the fact rows, skip ones another sweep already holds. the lateral stays unlocked.
-            .with_for_update(skip_locked=True, of=ScheduledConversion)
-        )
-
+        due = _claimable_due_query(now, batch, lease_cutoff)
         async with self._db.session() as s:
             rows = (await s.execute(due)).scalars().all()
             claimed = [_to_send(r) for r in rows]
@@ -189,6 +134,69 @@ class PgConversionStore:
                 )
             )
             await s.commit()
+
+
+def _claimable_due_query(now: datetime, batch: int, lease_cutoff: datetime) -> Select[tuple[ScheduledConversion]]:
+    """the up-to-batch due sends a sweep may claim, locked FOR UPDATE SKIP LOCKED.
+
+    due = due_at <= now. claimable = the latest lifecycle state is absent (never touched), failed, or a
+    stale CLAIMED past its lease. delivered and cancelled are terminal, so the absence of their branches
+    drops them. the lock is on the fact rows only, the lateral stays unlocked."""
+    # the latest lifecycle row for each candidate fact, correlated per row (newest id wins).
+    latest = (
+        select(ScheduledSendEvent.state, ScheduledSendEvent.at)
+        .where(
+            ScheduledSendEvent.source_event_id == ScheduledConversion.source_event_id,
+            ScheduledSendEvent.conversion_type == ScheduledConversion.conversion_type,
+        )
+        .order_by(ScheduledSendEvent.id.desc())
+        .limit(1)
+        .lateral("latest")
+    )
+    return (
+        select(ScheduledConversion)
+        .outerjoin(latest, true())
+        .where(
+            ScheduledConversion.due_at <= now,
+            or_(
+                latest.c.state.is_(None),
+                latest.c.state == SendState.FAILED,
+                and_(latest.c.state == SendState.CLAIMED, latest.c.at <= lease_cutoff),
+            ),
+        )
+        .order_by(ScheduledConversion.due_at)
+        .limit(batch)
+        .with_for_update(skip_locked=True, of=ScheduledConversion)
+    )
+
+
+# the (install_id, ts, verdict, winning_click_id) row device_attribution's query yields.
+type _DeviceAttributionRow = Row[tuple[str, datetime, Verdict | None, str | None]]
+
+
+def _to_device_attribution(row: _DeviceAttributionRow) -> DeviceAttribution:
+    """a device's current install joined to its verdict, as a DeviceAttribution.
+    verdict is non-null on the row, so None means the left join found no decision yet, which is PENDING."""
+    install_id, install_ts, verdict, winning_click_id = row
+    return DeviceAttribution(
+        install_id=install_id,
+        install_ts=install_ts,
+        verdict=verdict if verdict is not None else Verdict.PENDING,
+        winning_click_id=winning_click_id,
+    )
+
+
+def _to_in_app_event(row: RawEvent) -> InAppEvent:
+    """a raw event row as the InAppEvent the build step consumes."""
+    return InAppEvent(
+        event_id=row.event_id,
+        device_id=row.device_id,
+        event_name=row.event_name,
+        ts=row.ts,
+        revenue=row.revenue,
+        currency=row.currency,
+        properties=row.properties or {},
+    )
 
 
 def _to_send(row: ScheduledConversion) -> ScheduledSend:
