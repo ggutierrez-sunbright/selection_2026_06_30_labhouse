@@ -145,7 +145,8 @@ class Settings(BaseSettings):
     db_max_overflow: int = 20
 
     # ingest broker (rabbit). The /ingest handler publishes each stored record here.
-    rabbitmq_url: str = "amqp://guest:guest@localhost:5672/"
+    # host-side default; compose publishes rabbitmq-ingest on 5676 to dodge a 5672 already in use.
+    rabbitmq_url: str = "amqp://guest:guest@localhost:5676/"
 
     # ingest queue names are <prefix>.<record-type>s (ingest.clicks / installs / events).
     ingest_queue_prefix: str = "ingest"

@@ -2,9 +2,11 @@
 services:
   rabbitmq-ingest:
     image: rabbitmq:4-management
+    # host ports moved off the default 5672/15672 (commonly taken by another local broker).
+    # container-internal stays 5672, so the RABBITMQ_URL the services use is unchanged.
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "5676:5672"
+      - "15676:15672"
     healthcheck:
       test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
       interval: 5s
