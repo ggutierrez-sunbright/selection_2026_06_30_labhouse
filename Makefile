@@ -5,7 +5,7 @@ DATABASE_URL ?= postgresql+asyncpg://attribution:attribution@localhost:5433/attr
 export DATABASE_URL
 
 .PHONY: help sync fmt fmt-check lint typecheck test test-integration e2e \
-        replay attribution-report network-report db-reset \
+        replay attribution-report network-report scheduled-report db-reset \
         migration migrate downgrade queues db-up db-down up down
 
 help:  ## show this help
@@ -54,8 +54,9 @@ e2e: db-reset  ## clean DB, rebuild+up the stack, replay a bounded stream, repor
 	@sleep 15
 	@$(MAKE) attribution-report
 	@$(MAKE) network-report
-	@echo "NOTE: immediate conversions (ip_ts, initial_purchase_weekly/yearly) are delivered above;"
-	@echo "      delayed trial_qualified sends sit in scheduled_conversions until the scheduler worker runs."
+	@$(MAKE) scheduled-report
+	@echo "NOTE: immediate conversions (ip_ts, initial_purchase_weekly/yearly) deliver on fan-out;"
+	@echo "      trial_qualified is scheduled +3h from the trial start, then the scheduler fires it once due."
 
 replay:  ## stream the CSVs at the ingest api: make replay [RATE=.. LIMIT=.. DUP_RATE=.. OUT_OF_ORDER=.. LATE_CLICKS=..]
 	python3 replay/feed.py --data-dir data --target http://localhost:9000/ingest \
@@ -79,6 +80,17 @@ network-report:  ## per-network delivered-conversion count (exactly-once: the th
 			| python3 -c "import sys,json; d=json.load(sys.stdin); print(len(d if isinstance(d,list) else d.get('events',d.get('received',d))))"); \
 		echo "  $$net delivered: $$n"; \
 	done
+
+scheduled-report:  ## scheduled sends + their current (latest-wins) lifecycle state
+	@docker compose exec -T postgres psql -U attribution -d attribution -P pager=off \
+		-c "SELECT conversion_type, count(*) FROM scheduled_conversions GROUP BY conversion_type;" \
+		-c "SELECT coalesce(latest.state, 'pending') AS current_state, count(*) \
+		     FROM scheduled_conversions sc \
+		     LEFT JOIN LATERAL ( \
+		       SELECT state FROM scheduled_send_events se \
+		       WHERE se.source_event_id = sc.source_event_id AND se.conversion_type = sc.conversion_type \
+		       ORDER BY se.id DESC LIMIT 1 \
+		     ) latest ON true GROUP BY current_state ORDER BY count DESC;"
 
 db-reset: db-down db-up  ## wipe volumes and bring Postgres back up clean
 	@echo "waiting for postgres..."

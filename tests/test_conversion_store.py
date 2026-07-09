@@ -11,12 +11,13 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import select
 
 from attribution_engine.config import settings
 from attribution_engine.conversions.build import ScheduledSend
 from attribution_engine.conversions.store_pg import PgConversionStore
 from attribution_engine.db import Database
-from attribution_engine.matcher.models import Verdict
+from attribution_engine.matcher.models import ScheduledSendEvent, SendState, Verdict
 from attribution_engine.matcher.scoring import Attribution
 from attribution_engine.matcher.store_pg import PgMatchStore
 from attribution_engine.models import RawEvent, RawInstall
@@ -108,6 +109,96 @@ async def test_events_for_install_unknown_install(store: PgConversionStore) -> N
     assert await store.events_for_install(f"i-{uuid.uuid4()}") == []
 
 
+async def _schedule(store: PgConversionStore, source_event_id: str, due_at: datetime) -> ScheduledSend:
+    send = ScheduledSend(
+        source_event_id=source_event_id,
+        device_id=f"dev-{source_event_id}",
+        conversion_type="trial_qualified",
+        event_ts=due_at - timedelta(hours=3),
+        due_at=due_at,
+    )
+    await store.schedule_send(send)
+    return send
+
+
+async def test_claim_due_returns_due_and_appends_claimed(database: Database, store: PgConversionStore) -> None:
+    tag = uuid.uuid4()
+    now = T0 + timedelta(hours=4)
+    await _schedule(store, f"src-{tag}", due_at=T0 + timedelta(hours=3))  # due
+    await _schedule(store, f"future-{tag}", due_at=now + timedelta(hours=1))  # not due yet
+
+    claimed = await store.claim_due(f"w-{tag}", now, batch=100)
+    ids = {s.source_event_id for s in claimed}
+    assert f"src-{tag}" in ids  # the due one
+    assert f"future-{tag}" not in ids  # the not-yet-due one stays untouched
+
+    # a claim leaves a CLAIMED lifecycle row behind for the fact.
+    async with database.session() as s:
+        state = (
+            await s.execute(select(ScheduledSendEvent.state).where(ScheduledSendEvent.source_event_id == f"src-{tag}"))
+        ).scalar_one()
+    assert state is SendState.CLAIMED
+
+
+async def test_claim_due_skips_a_fresh_claim(store: PgConversionStore) -> None:
+    tag = uuid.uuid4()
+    now = T0 + timedelta(hours=4)
+    await _schedule(store, f"src-{tag}", due_at=T0 + timedelta(hours=3))
+
+    first = await store.claim_due(f"w-{tag}", now, batch=100)
+    second = await store.claim_due(f"w-{tag}", now, batch=100)
+    # the first claim is fresh (within the lease), so the second sweep must not re-take it.
+    assert any(s.source_event_id == f"src-{tag}" for s in first)
+    assert all(s.source_event_id != f"src-{tag}" for s in second)
+
+
+async def test_claim_due_skips_delivered(store: PgConversionStore) -> None:
+    tag = uuid.uuid4()
+    now = T0 + timedelta(hours=4)
+    send = await _schedule(store, f"src-{tag}", due_at=T0 + timedelta(hours=3))
+
+    await store.claim_due(f"w-{tag}", now, batch=100)
+    await store.mark_delivered(send, f"w-{tag}")
+    # delivered is terminal, so no later sweep reclaims it.
+    again = await store.claim_due(f"w-{tag}", now, batch=100)
+    assert all(s.source_event_id != f"src-{tag}" for s in again)
+
+
+async def test_claim_due_reclaims_after_a_failure(store: PgConversionStore) -> None:
+    tag = uuid.uuid4()
+    now = T0 + timedelta(hours=4)
+    send = await _schedule(store, f"src-{tag}", due_at=T0 + timedelta(hours=3))
+
+    await store.claim_due(f"w-{tag}", now, batch=100)
+    await store.mark_failed(send, f"w-{tag}", "network down")
+    # failed is not terminal, so the next sweep takes it again.
+    again = await store.claim_due(f"w-{tag}", now, batch=100)
+    assert any(s.source_event_id == f"src-{tag}" for s in again)
+
+
+async def test_claim_due_reclaims_a_stale_claim(database: Database, store: PgConversionStore) -> None:
+    tag = uuid.uuid4()
+    now = T0 + timedelta(hours=4)
+    await _schedule(store, f"src-{tag}", due_at=T0 + timedelta(hours=3))
+
+    # simulate a worker that claimed then died: a CLAIMED row older than the lease, never resolved.
+    stale_at = now - timedelta(seconds=settings.scheduler.claim_lease_seconds + 60)
+    async with database.session() as s:
+        s.add(
+            ScheduledSendEvent(
+                source_event_id=f"src-{tag}",
+                conversion_type="trial_qualified",
+                state=SendState.CLAIMED,
+                worker="dead",
+                at=stale_at,
+            )
+        )
+        await s.commit()
+
+    again = await store.claim_due(f"w-{tag}", now, batch=100)
+    assert any(s.source_event_id == f"src-{tag}" for s in again)
+
+
 async def test_schedule_send_is_idempotent(database: Database, store: PgConversionStore) -> None:
     tag = uuid.uuid4()
     send = ScheduledSend(
@@ -123,7 +214,7 @@ async def test_schedule_send_is_idempotent(database: Database, store: PgConversi
     await store.schedule_send(send)
     await store.schedule_send(send)
 
-    from sqlalchemy import func, select
+    from sqlalchemy import func
 
     from attribution_engine.matcher.models import ScheduledConversion
 

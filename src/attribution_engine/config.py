@@ -101,6 +101,29 @@ class MatcherSettings(BaseModel):
     weight_ip: float = 0.15
 
 
+class SchedulerSettings(BaseModel):
+    """the delayed-send sweeper: how often it looks for due scheduled_conversions and how it claims them."""
+
+    # gap between sweeps. a due row waits at most this long past due_at before it fires,
+    # so the 3h trial_qualified delay dominates and a few seconds of slack here is invisible.
+    sweep_interval_seconds: float = 5.0
+
+    # rows claimed per sweep. bounds one sweep's work and one transaction's lock footprint.
+    batch_size: int = 100
+
+    # a claim is a lease: if the worker that took a row dies before delivering, the CLAIMED row
+    # sits as the latest state forever. a later sweep reclaims it once the claim is older than this,
+    # so a crash mid-send self-heals. set it well above a normal send so live claims are never stolen.
+    claim_lease_seconds: float = 300.0
+
+    # startup readiness gate: the migrations run in another service (the ingest api), so a cold-start
+    # scheduler can reach the DB before the schema exists. it probes the tables this many times, waiting
+    # this long between tries, before giving up and exiting without ever sweeping. covers the boot race,
+    # not steady state, once ready the loop trusts the schema.
+    startup_max_attempts: int = 30
+    startup_probe_interval_seconds: float = 2.0
+
+
 class Settings(BaseSettings):
     # env_nested_delimiter lets nested fields be set as ADNETWORK__DELIVERY_LIMIT etc.
     # nested_model_default_partial_update merges an env override onto the default instance
@@ -135,6 +158,7 @@ class Settings(BaseSettings):
     # per-field env overrides down into adnetwork.networks; see AdNetworkSettings.networks.
     adnetwork: AdNetworkSettings = AdNetworkSettings()
     matcher: MatcherSettings = Field(default_factory=MatcherSettings)
+    scheduler: SchedulerSettings = Field(default_factory=SchedulerSettings)
 
 
 settings = Settings()

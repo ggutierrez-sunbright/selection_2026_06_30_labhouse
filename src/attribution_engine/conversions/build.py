@@ -106,6 +106,23 @@ def _build(
     )
 
 
+def build_scheduled(send: ScheduledSend) -> Conversion:
+    """re-derive the conversion for a due scheduled send, when the scheduler fires it.
+
+    the ScheduledSend carries the source event_id and source ts, so the id lands on the exact same
+    value the schedule stored, no now() involved. the payload is identical whenever it fires, and the
+    networks dedupe on it, so a re-fired or reclaimed send never double-counts."""
+    return Conversion(
+        event_id=conversion_id(send.source_event_id, send.conversion_type, send.event_ts),
+        conversion_type=send.conversion_type,
+        device_id=send.device_id,
+        event_ts=send.event_ts,
+        revenue=send.revenue,
+        currency=send.currency,
+        properties=dict(send.properties),
+    )
+
+
 def _recurring_type(properties: dict[str, Any]) -> str | None:
     """map a purchase's billing period to its recurring conversion, or None when unparseable.
 

@@ -6,7 +6,9 @@ from decimal import Decimal
 from attribution_engine.conversions.build import (
     TRIAL_QUALIFIED_DELAY,
     InAppEvent,
+    ScheduledSend,
     build_conversions,
+    build_scheduled,
     conversion_id,
 )
 
@@ -112,6 +114,39 @@ class TestBuildNoFanout:
 
     def test_unknown_event_builds_nothing(self) -> None:
         assert build_conversions(_event("cancellation")).immediate == []
+
+
+class TestBuildScheduled:
+    """firing a due scheduled send re-derives the exact conversion the schedule stood for."""
+
+    def _send(self) -> ScheduledSend:
+        return ScheduledSend(
+            source_event_id="EVT-1",
+            device_id="dev-1",
+            conversion_type="trial_qualified",
+            event_ts=TS,
+            due_at=TS + TRIAL_QUALIFIED_DELAY,
+            revenue=Decimal("9.99"),
+            currency="USD",
+            properties={"product_id": "x_1w_y"},
+        )
+
+    def test_carries_the_send_fields(self) -> None:
+        conversion = build_scheduled(self._send())
+        assert conversion.conversion_type == "trial_qualified"
+        assert conversion.device_id == "dev-1"
+        assert conversion.event_ts == TS  # the source ts, not the fire time
+        assert conversion.revenue == Decimal("9.99")
+        assert conversion.currency == "USD"
+
+    def test_id_keys_off_the_source_event_not_the_fire_time(self) -> None:
+        # the id is the same one build would stamp for this conversion, so a scheduled fire and a
+        # hypothetical immediate build collapse to one event on the networks' dedupe
+        conversion = build_scheduled(self._send())
+        assert conversion.event_id == conversion_id("EVT-1", "trial_qualified", TS)
+
+    def test_is_deterministic(self) -> None:
+        assert build_scheduled(self._send()).event_id == build_scheduled(self._send()).event_id
 
 
 class TestBuildDeterminism:

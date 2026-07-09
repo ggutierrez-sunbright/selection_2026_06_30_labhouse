@@ -23,7 +23,7 @@ from ..config import settings
 from ..matcher.models import Verdict
 from ..messaging.adnetwork.schemas import Conversion
 from .build import InAppEvent, build_conversions
-from .store import ConversionStore, DeviceAttribution
+from .store import DeviceAttribution, TriggerStore
 
 
 class Publisher(Protocol):
@@ -41,7 +41,7 @@ def _within_forward_window(event_ts: datetime, install_ts: datetime) -> bool:
     return install_ts <= event_ts <= install_ts + window
 
 
-async def _build_and_route(event: InAppEvent, publisher: Publisher, store: ConversionStore) -> None:
+async def _build_and_route(event: InAppEvent, publisher: Publisher, store: TriggerStore) -> None:
     """build one event's conversions and route them: immediate to the network queues, delayed to
     the durable schedule. build returns empty for non-eligible events (renewal, etc.), so this is
     a no-op for them. idempotent end to end - stable event_ids dedupe re-published conversions
@@ -57,7 +57,7 @@ async def fire_for_event(
     event: InAppEvent,
     attribution: DeviceAttribution | None,
     publisher: Publisher,
-    store: ConversionStore,
+    store: TriggerStore,
 ) -> None:
     """event-triggered fan-out: the event just arrived. fan out only if the device's install is
     already ``web`` and the event is in the forward window; otherwise the event stays stored and
@@ -72,7 +72,7 @@ async def fire_for_event(
 async def fire_for_settled_install(
     install_id: str,
     publisher: Publisher,
-    store: ConversionStore,
+    store: TriggerStore,
 ) -> None:
     """attribution-triggered fan-out: the install just settled ``web``. its click<->install
     marriage carries no events, so fetch the install's already-stored events inside the forward

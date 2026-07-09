@@ -102,8 +102,11 @@ async def disposable_broker() -> AsyncIterator[None]:
             return await http.request(method, f"{mgmt}/{path}", **kw)  # type: ignore[arg-type]
 
     (await _mgmt("PUT", f"vhosts/{vpath}")).raise_for_status()
-    (await _mgmt("PUT", f"permissions/{vpath}/{quote(user, safe='')}",
-                 json={"configure": ".*", "write": ".*", "read": ".*"})).raise_for_status()
+    (
+        await _mgmt(
+            "PUT", f"permissions/{vpath}/{quote(user, safe='')}", json={"configure": ".*", "write": ".*", "read": ".*"}
+        )
+    ).raise_for_status()
 
     original = settings.rabbitmq_url
     settings.rabbitmq_url = urlunsplit(parts._replace(path=f"/{test_vhost}"))

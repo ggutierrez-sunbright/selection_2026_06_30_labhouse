@@ -1,0 +1,22 @@
+# Delayed-send scheduler: fires scheduled_conversions (trial_qualified, +3h) once they come due.
+services:
+  scheduler:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    command: uv run python -m attribution_engine.conversions.scheduler
+    # the loop is strict past its readiness gate: a steady-state error crashes the process on purpose.
+    # restart so it comes back and re-gates, the same way a k8s CrashLoopBackOff would.
+    restart: on-failure
+    environment:
+      DATABASE_URL: postgresql+asyncpg://attribution:attribution@postgres:5432/attribution
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # like the matcher, its publisher opens a connection to each network broker on startup.
+      rabbitmq-meta:
+        condition: service_healthy
+      rabbitmq-tiktok:
+        condition: service_healthy
+      rabbitmq-google:
+        condition: service_healthy

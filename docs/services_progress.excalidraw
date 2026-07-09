@@ -1028,8 +1028,8 @@
     },
     {
       "type": "rectangle",
-      "version": 6,
-      "versionNonce": 1310164930,
+      "version": 7,
+      "versionNonce": 293641906,
       "isDeleted": false,
       "id": "r_sched",
       "fillStyle": "solid",
@@ -1041,7 +1041,7 @@
       "x": 730,
       "y": 300,
       "strokeColor": "#1e1e1e",
-      "backgroundColor": "#ffec99",
+      "backgroundColor": "#b2f2bb",
       "width": 170,
       "height": 70,
       "seed": 1112162924,
@@ -1051,7 +1051,7 @@
         "type": 3
       },
       "boundElements": [],
-      "updated": 1783540216296,
+      "updated": 1783599026503,
       "link": null,
       "locked": false,
       "index": "aJ"

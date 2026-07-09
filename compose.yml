@@ -3,6 +3,7 @@ include:
   - compose/data.yml
   - compose/ingest.yml
   - compose/matcher.yml
+  - compose/scheduler.yml
   # network delivery lanes: one rabbitmq broker + one worker pool each
   - compose/meta.yml
   - compose/tiktok.yml

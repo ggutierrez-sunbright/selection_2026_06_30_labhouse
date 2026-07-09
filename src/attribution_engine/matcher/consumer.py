@@ -85,8 +85,7 @@ def get_store(database: Annotated[Database, Context()]) -> MatchStore:
 
 
 def get_conv_store(database: Annotated[Database, Context()]) -> ConversionStore:
-    """ConversionStore provider for the fan-out trigger
-    """
+    """ConversionStore provider for the fan-out trigger"""
     return build_conversion_store(database)
 
 
