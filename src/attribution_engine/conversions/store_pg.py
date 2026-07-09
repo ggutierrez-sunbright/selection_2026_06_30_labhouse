@@ -17,15 +17,10 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from ..config import settings
 from ..db import Database
-from ..matcher.models import (
-    InstallAttribution,
-    ScheduledConversion,
-    ScheduledSendEvent,
-    SendState,
-    Verdict,
-)
+from ..matcher.models import InstallAttribution, Verdict
 from ..models import RawEvent, RawInstall
 from .build import InAppEvent, ScheduledSend
+from .models import ScheduledConversion, ScheduledSendEvent, SendState
 from .store import DeviceAttribution
 
 

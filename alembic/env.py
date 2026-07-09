@@ -20,7 +20,9 @@ from attribution_engine.config import settings
 from attribution_engine.models import Base
 
 # import model modules for their side effect: registering tables on Base.metadata so
-# autogenerate sees them. matcher.models holds the click fingerprints + attribution tables.
+# autogenerate sees them. matcher holds the fingerprints + attribution tables, conversions
+# holds the scheduled-send tables.
+import attribution_engine.conversions.models  # noqa: E402,F401
 import attribution_engine.matcher.models  # noqa: E402,F401
 
 # URL comes from app settings, not the ini placeholder.

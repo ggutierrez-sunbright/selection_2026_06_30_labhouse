@@ -62,6 +62,7 @@ class MatchStore(Protocol):
         ...
 
     async def save_attribution(self, install_id: str, result: Attribution) -> None:
-        """record (or overwrite) the verdict + qualifying edges for an install. overwrite is
-        required: a later click can change an already-written verdict, so this is not append-only."""
+        """record the current verdict and its qualifying edges for an install. a later click can change
+        an install's verdict, so callers may invoke this more than once for one install with a different
+        result, and the latest call wins."""
         ...

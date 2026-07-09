@@ -25,6 +25,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+import attribution_engine.conversions.models  # register scheduled-send tables on Base.metadata
 import attribution_engine.matcher.models  # noqa: F401  # register matcher tables on Base.metadata
 from attribution_engine.config import settings
 from attribution_engine.db import Database, build_database
@@ -82,7 +83,7 @@ async def disposable_broker() -> AsyncIterator[None]:
     so tests that publish to the real broker are isolated from any live consumer (the compose matcher)
     draining the shared / vhost
 
-    uses the management http api (assumed on host port 15672, like in compose)
+    uses the management http api on the amqp port + 10000 (rabbit's convention, 5676 -> 15676)
     a fresh vhost grants the user no permissions, so we also grant full permissions on it
 
     only ever creates or deletes a clearly-derived _test vhost, never the configured one
@@ -94,7 +95,8 @@ async def disposable_broker() -> AsyncIterator[None]:
 
     user = parts.username or "guest"
     password = parts.password or "guest"
-    mgmt = f"http://{parts.hostname or 'localhost'}:15672/api"
+    mgmt_port = (parts.port or 5672) + 10000  # rabbit publishes management at the amqp port + 10000
+    mgmt = f"http://{parts.hostname or 'localhost'}:{mgmt_port}/api"
     vpath = quote(test_vhost, safe="")
 
     async def _mgmt(method: str, path: str, **kw: object) -> httpx.Response:

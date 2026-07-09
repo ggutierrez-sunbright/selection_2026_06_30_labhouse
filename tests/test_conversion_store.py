@@ -15,9 +15,10 @@ from sqlalchemy import select
 
 from attribution_engine.config import settings
 from attribution_engine.conversions.build import ScheduledSend
+from attribution_engine.conversions.models import ScheduledSendEvent, SendState
 from attribution_engine.conversions.store_pg import PgConversionStore
 from attribution_engine.db import Database
-from attribution_engine.matcher.models import ScheduledSendEvent, SendState, Verdict
+from attribution_engine.matcher.models import Verdict
 from attribution_engine.matcher.scoring import Attribution
 from attribution_engine.matcher.store_pg import PgMatchStore
 from attribution_engine.models import RawEvent, RawInstall
@@ -216,7 +217,7 @@ async def test_schedule_send_is_idempotent(database: Database, store: PgConversi
 
     from sqlalchemy import func
 
-    from attribution_engine.matcher.models import ScheduledConversion
+    from attribution_engine.conversions.models import ScheduledConversion
 
     async with database.session() as s:
         count = (
