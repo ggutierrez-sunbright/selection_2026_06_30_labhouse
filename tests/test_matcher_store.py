@@ -158,3 +158,72 @@ async def test_save_attribution_is_idempotent_on_unchanged_verdict(database: Dat
             .all()
         )
     assert len(decisions) == 1  # unchanged verdict never re-appends
+
+
+async def test_claim_click_first_wins_and_is_idempotent(database: Database, store: PgMatchStore) -> None:
+    tag = uuid.uuid4()
+    click_id, i1, i2 = f"c-{tag}", f"i1-{tag}", f"i2-{tag}"
+    await _seed_raw_click(database, click_id)
+    await _seed_raw_install(database, i1)
+    await _seed_raw_install(database, i2)
+
+    assert await store.claim_click(i1, click_id) is True  # fresh claim
+    assert await store.claim_click(i1, click_id) is True  # idempotent: the holder re-claims
+    assert await store.claim_click(i2, click_id) is False  # already owned by i1
+
+
+async def test_candidate_clicks_excludes_clicks_claimed_by_another_install(
+    database: Database, store: PgMatchStore
+) -> None:
+    tag = uuid.uuid4()
+    click_id, owner, other = f"c-{tag}", f"own-{tag}", f"oth-{tag}"
+    await _seed_raw_click(database, click_id)
+    await _seed_raw_install(database, owner)
+    await _seed_raw_install(database, other)
+    await store.save_click(_click_fp(click_id, T0))
+    await store.claim_click(owner, click_id)
+
+    owner_fp = _install_fp(owner, T0 + timedelta(hours=1))
+    other_fp = _install_fp(other, T0 + timedelta(hours=1))
+    assert click_id in {c.id for c in await store.candidate_clicks(owner_fp, WINDOW)}  # owner keeps its own
+    assert click_id not in {c.id for c in await store.candidate_clicks(other_fp, WINDOW)}  # hidden from others
+
+
+async def test_save_attribution_releases_claim_on_non_web_verdict(database: Database, store: PgMatchStore) -> None:
+    tag = uuid.uuid4()
+    click_id, install_id, other = f"c-{tag}", f"i-{tag}", f"oth-{tag}"
+    await _seed_raw_click(database, click_id)
+    await _seed_raw_install(database, install_id)
+    await _seed_raw_install(database, other)
+    await store.save_click(_click_fp(click_id, T0))
+    other_fp = _install_fp(other, T0 + timedelta(hours=1))
+
+    await store.claim_click(install_id, click_id)
+    await store.save_attribution(install_id, Attribution(Verdict.WEB, click_id, (ScoredEdge(click_id, T0, 0.9),)))
+    assert click_id not in {c.id for c in await store.candidate_clicks(other_fp, WINDOW)}  # held by install
+
+    # a flip back to organic releases the click so another install can take it
+    await store.save_attribution(install_id, Attribution(Verdict.ORGANIC, None, ()))
+    assert click_id in {c.id for c in await store.candidate_clicks(other_fp, WINDOW)}  # freed
+
+
+async def test_save_attribution_releases_old_winner_when_winner_changes(
+    database: Database, store: PgMatchStore
+) -> None:
+    tag = uuid.uuid4()
+    c1, c2, install_id, other = f"c1-{tag}", f"c2-{tag}", f"i-{tag}", f"oth-{tag}"
+    for cid in (c1, c2):
+        await _seed_raw_click(database, cid)
+        await store.save_click(_click_fp(cid, T0))
+    await _seed_raw_install(database, install_id)
+    await _seed_raw_install(database, other)
+
+    await store.claim_click(install_id, c1)
+    await store.save_attribution(install_id, Attribution(Verdict.WEB, c1, (ScoredEdge(c1, T0, 0.9),)))
+    # a later decision moves the winner to c2: keep c2, release c1
+    await store.claim_click(install_id, c2)
+    await store.save_attribution(install_id, Attribution(Verdict.WEB, c2, (ScoredEdge(c2, T0, 0.95),)))
+
+    free = {c.id for c in await store.candidate_clicks(_install_fp(other, T0 + timedelta(hours=1)), WINDOW)}
+    assert c1 in free  # old winner released
+    assert c2 not in free  # new winner still held

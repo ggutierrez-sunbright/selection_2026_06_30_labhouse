@@ -139,3 +139,22 @@ class AttributionEdge(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (UniqueConstraint("attribution_id", "click_id", name="uq_edge_attribution_click"),)
+
+
+class ClickClaim(Base):
+    """current ownership of a click under first-claim-wins exclusivity: a click credits at most one
+    install. one real ad click drove at most one device, so letting a click win several installs
+    over-attributes web (measured ~2x on the sample), and each falsely-web install forwards its own
+    distinct events, which network dedupe does not catch.
+
+    the install_attributions log is append-only history; this table is the mutable projection that
+    enforces the one-click-one-install invariant atomically. a claim is INSERT ... ON CONFLICT on the
+    click_id primary key, so the first install to settle web on a click keeps it. a verdict that later
+    moves off a click releases the row, freeing it for another install.
+    """
+
+    __tablename__ = "click_claims"
+
+    click_id: Mapped[str] = mapped_column(ForeignKey("raw_clicks.click_id"), primary_key=True)
+    install_id: Mapped[str] = mapped_column(ForeignKey("raw_installs.install_id"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

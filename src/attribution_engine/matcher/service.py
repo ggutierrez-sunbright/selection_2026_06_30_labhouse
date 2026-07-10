@@ -63,6 +63,26 @@ class AttributionPolicy:
         )
 
 
+async def _attribute_claimed(
+    install: Fingerprint, match_store: MatchStore, policy: AttributionPolicy
+) -> Attribution:
+    """attribute under first-claim-wins exclusivity: a web verdict only stands on a click this
+    install can claim. candidate_clicks already excludes clicks other installs own; this closes the
+    race between fetch and claim - if a would-be winner was taken in that gap, drop it and re-score.
+    organic and ambiguous claim nothing. bounded by the candidate count (one drop per loop)."""
+    candidates = await match_store.candidate_clicks(install, policy.window)
+    lost: set[str] = set()
+    while True:
+        pool = [c for c in candidates if c.id not in lost] if lost else candidates
+        result = policy.attribute(install, pool)
+        winner = result.winning_click_id
+        if result.verdict != Verdict.WEB or winner is None:
+            return result
+        if await match_store.claim_click(install.id, winner):
+            return result
+        lost.add(winner)  # another install got it first, re-score without it
+
+
 async def process_install(
     install: InstallIn,
     match_store: MatchStore,
@@ -77,8 +97,7 @@ async def process_install(
         install.install_id, install.ts, install.platform, install.os_version, install.device_model, install.ip
     )
     await match_store.save_install(fp)
-    candidates = await match_store.candidate_clicks(fp, policy.window)
-    result = policy.attribute(fp, candidates)
+    result = await _attribute_claimed(fp, match_store, policy)
     await match_store.save_attribution(install.install_id, result)
     if result.verdict == Verdict.WEB:
         # settled web, so replay any events already stored for its device (later events come via process_event).
@@ -113,8 +132,7 @@ async def _reattribute(
 ) -> None:
     """re-score one already-settled install now that a late click joined its candidate set.
     only a real change is appended, and only a fresh flip into web fans out."""
-    candidates = await match_store.candidate_clicks(settled.install, policy.window)  # now includes the late click
-    result = policy.attribute(settled.install, candidates)
+    result = await _attribute_claimed(settled.install, match_store, policy)  # candidate set now includes the late click
     if (result.verdict, result.winning_click_id) == (settled.verdict, settled.winning_click_id):
         return  # unchanged decision, nothing to append
     await match_store.save_attribution(settled.install.id, result)

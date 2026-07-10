@@ -14,13 +14,20 @@ bots are excluded from candidate clicks (stored for audit, never matched)
 from datetime import timedelta
 from decimal import Decimal
 
-from sqlalchemy import Row, select
+from sqlalchemy import Row, delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..db import Database
 from .fingerprint import Fingerprint
-from .models import AttributionEdge, ClickFingerprint, InstallAttribution, InstallFingerprint, Verdict
+from .models import (
+    AttributionEdge,
+    ClickClaim,
+    ClickFingerprint,
+    InstallAttribution,
+    InstallFingerprint,
+    Verdict,
+)
 from .scoring import Attribution
 from .store import SettledInstall
 
@@ -99,6 +106,17 @@ async def _append_edges(s: AsyncSession, attribution_id: int, result: Attributio
     )
 
 
+async def _reconcile_claims(s: AsyncSession, install_id: str, result: Attribution) -> None:
+    """release the claims this install no longer holds after a decision change. a web verdict keeps
+    exactly its winning click (already claimed by the caller); any other verdict releases all of the
+    install's claims. the winning click was acquired atomically before this write, so we only prune."""
+    keep = result.winning_click_id if result.verdict == Verdict.WEB else None
+    stmt = delete(ClickClaim).where(ClickClaim.install_id == install_id)
+    if keep is not None:
+        stmt = stmt.where(ClickClaim.click_id != keep)
+    await s.execute(stmt)
+
+
 class PgMatchStore:
     """MatchStore backed by the SQLAlchemy async engine owned by ``Database``."""
 
@@ -147,15 +165,37 @@ class PgMatchStore:
             await s.commit()
 
     async def candidate_clicks(self, install: Fingerprint, window: timedelta) -> list[Fingerprint]:
+        # exclude clicks another install already claimed (first-claim-wins); a click this install
+        # itself holds is kept, so re-attribution can still pick it.
+        claimed_by_other = (
+            select(ClickClaim.click_id)
+            .where(ClickClaim.click_id == ClickFingerprint.click_id, ClickClaim.install_id != install.id)
+            .exists()
+        )
         stmt = select(ClickFingerprint).where(
             ClickFingerprint.platform == install.platform,
             ClickFingerprint.is_bot.is_(False),
             ClickFingerprint.event_ts >= install.event_ts - window,
             ClickFingerprint.event_ts <= install.event_ts,
+            ~claimed_by_other,
         )
         async with self._db.session() as s:
             rows = (await s.execute(stmt)).scalars().all()
         return [_click_fp(r) for r in rows]
+
+    async def claim_click(self, install_id: str, click_id: str) -> bool:
+        # ON CONFLICT DO UPDATE with a no-op set makes RETURNING yield the existing holder on a
+        # conflict (and the new holder on a fresh insert), so we can tell whether we own it.
+        stmt = (
+            pg_insert(ClickClaim)
+            .values(click_id=click_id, install_id=install_id)
+            .on_conflict_do_update(index_elements=["click_id"], set_={"click_id": click_id})
+            .returning(ClickClaim.install_id)
+        )
+        async with self._db.session() as s:
+            holder = (await s.execute(stmt)).scalar_one()
+            await s.commit()
+        return holder == install_id
 
     async def settled_installs_for(self, click: Fingerprint, window: timedelta) -> list[SettledInstall]:
         # DISTINCT ON keeps the latest decision (highest id) per install - the current verdict.
@@ -202,6 +242,7 @@ class PgMatchStore:
                 )
             ).scalar_one()
             await _append_edges(s, attribution_id, result)
+            await _reconcile_claims(s, install_id, result)
             await s.commit()
 
 

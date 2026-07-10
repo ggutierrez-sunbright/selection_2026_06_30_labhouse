@@ -52,6 +52,21 @@ class MatchStore(Protocol):
 
         the coarse candidate key (platform + time window, and ideally model/os_major) lives in
         this query so the strategies only ever see a small, relevant set - not the whole table.
+
+        excludes clicks already claimed by a *different* install (first-claim-wins exclusivity):
+        a click credits at most one install, so a click another install already won is not a
+        candidate here. a click this install itself holds stays in the set, so re-attribution can
+        keep it.
+        """
+        ...
+
+    async def claim_click(self, install_id: str, click_id: str) -> bool:
+        """atomically claim a click for an install under first-claim-wins exclusivity.
+
+        returns True if this install now holds the click (a fresh claim, or it already held it),
+        False if a different install got there first. the caller drops a lost click and re-derives,
+        so a web verdict only ever stands on a click it truly owns. idempotent: re-claiming a click
+        you already hold returns True and changes nothing.
         """
         ...
 
@@ -64,5 +79,10 @@ class MatchStore(Protocol):
     async def save_attribution(self, install_id: str, result: Attribution) -> None:
         """record the current verdict and its qualifying edges for an install. a later click can change
         an install's verdict, so callers may invoke this more than once for one install with a different
-        result, and the latest call wins."""
+        result, and the latest call wins.
+
+        also reconciles the install's click claims to its current winner: a non-web verdict, or a
+        winner that moved to a different click, releases the click it no longer holds so another
+        install can claim it.
+        """
         ...

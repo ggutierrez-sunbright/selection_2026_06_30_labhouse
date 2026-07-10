@@ -250,11 +250,11 @@ def test_attribute_ambiguous_when_two_are_too_close() -> None:
 
 
 def test_attribute_recency_tiebreak_credits_last_touch() -> None:
-    install = Fingerprint("i", T0 + timedelta(hours=10), platform=Platform.IOS, os_version="26.4", os_major=26, ip="ip")
-    # two clicks tie on confidence but are 5h apart -> last-touch picks the recent one
+    install = Fingerprint("i", T0 + timedelta(hours=2), platform=Platform.IOS, os_version="26.4", os_major=26, ip="ip")
+    # two clicks tie on confidence but are 90min apart (both within the 2h window) -> last-touch picks the recent one
     res = attribute(
         install,
-        [_click("old", T0), _click("recent", T0 + timedelta(hours=5))],
+        [_click("old", T0 + timedelta(minutes=10)), _click("recent", T0 + timedelta(minutes=100))],
         build_gates(_M),
         build_scorers(_M),
         _M.match_threshold,
@@ -266,11 +266,11 @@ def test_attribute_recency_tiebreak_credits_last_touch() -> None:
 
 
 def test_attribute_recency_tiebreak_keeps_near_simultaneous_ambiguous() -> None:
-    install = Fingerprint("i", T0 + timedelta(hours=10), platform=Platform.IOS, os_version="26.4", os_major=26, ip="ip")
-    # tied clicks only 5min apart -> inside the recency margin -> still ambiguous
+    install = Fingerprint("i", T0 + timedelta(hours=2), platform=Platform.IOS, os_version="26.4", os_major=26, ip="ip")
+    # tied clicks only 5min apart (both within the 2h window) -> inside the recency margin -> still ambiguous
     res = attribute(
         install,
-        [_click("c1", T0), _click("c2", T0 + timedelta(minutes=5))],
+        [_click("c1", T0 + timedelta(minutes=10)), _click("c2", T0 + timedelta(minutes=15))],
         build_gates(_M),
         build_scorers(_M),
         _M.match_threshold,

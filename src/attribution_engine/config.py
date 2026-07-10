@@ -73,7 +73,7 @@ class MatcherSettings(BaseModel):
 
     # an install can only match a click that precedes it by at most this long.
     # bounds the candidate lookup and the join. PLACEHOLDER - size from the natural click->install
-    attribution_window_hours: int = 72
+    attribution_window_hours: int = 2
 
     # fan-out window (README section 4): an in-app event is forwarded only when its event_ts is
     # within this many days AFTER the install. later events are stored, never forwarded. business

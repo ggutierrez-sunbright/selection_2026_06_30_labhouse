@@ -12,6 +12,7 @@ from attribution_engine.matcher.models import Platform, Verdict
 from attribution_engine.matcher.scoring import Attribution
 from attribution_engine.matcher.service import (
     AttributionPolicy,
+    _attribute_claimed,
     process_click,
     process_event,
     process_install,
@@ -28,7 +29,8 @@ BOT_HTTP = "okhttp/4.9.1"
 
 
 class FakeMatchStore:
-    """serves preset candidates / settled installs, records the writes."""
+    """serves preset candidates / settled installs, records the writes, and models first-claim-wins
+    click ownership (a click credits at most one install) so the exclusivity path is exercised."""
 
     def __init__(
         self, candidates: list[Fingerprint] | None = None, settled: list[SettledInstall] | None = None
@@ -39,6 +41,7 @@ class FakeMatchStore:
         self.saved_installs: list[Fingerprint] = []
         self.attributions: list[tuple[str, Attribution]] = []
         self.settled_queried = 0
+        self.claims: dict[str, str] = {}  # click_id -> install_id currently holding it
 
     async def save_click(self, click: Fingerprint) -> None:
         self.saved_clicks.append(click)
@@ -47,7 +50,12 @@ class FakeMatchStore:
         self.saved_installs.append(install)
 
     async def candidate_clicks(self, install: Fingerprint, window: timedelta) -> list[Fingerprint]:
-        return list(self._candidates)
+        # exclude clicks another install already claimed; keep ones this install holds
+        return [c for c in self._candidates if self.claims.get(c.id, install.id) == install.id]
+
+    async def claim_click(self, install_id: str, click_id: str) -> bool:
+        holder = self.claims.setdefault(click_id, install_id)
+        return holder == install_id
 
     async def settled_installs_for(self, click: Fingerprint, window: timedelta) -> list[SettledInstall]:
         self.settled_queried += 1
@@ -55,6 +63,9 @@ class FakeMatchStore:
 
     async def save_attribution(self, install_id: str, result: Attribution) -> None:
         self.attributions.append((install_id, result))
+        keep = result.winning_click_id if result.verdict == Verdict.WEB else None
+        for cid in [c for c, i in self.claims.items() if i == install_id and c != keep]:
+            del self.claims[cid]
 
 
 class FakeConversionStore:
@@ -179,3 +190,33 @@ async def test_event_without_install_fans_out_nothing() -> None:
     await process_event(_event_in(), conv, pub)
 
     assert pub.published == []
+
+
+async def test_click_credits_only_the_first_install_to_claim_it() -> None:
+    # two installs match the same click; first-claim-wins gives it to whoever settles web first,
+    # the second finds it already claimed and settles organic.
+    store = FakeMatchStore(candidates=[_matching_click("c")])
+    conv, pub = FakeConversionStore(), FakePublisher()
+    await process_install(_install_in(install_id="i1"), store, conv, pub, POLICY)
+    await process_install(_install_in(install_id="i2"), store, conv, pub, POLICY)
+
+    assert {iid: v.verdict for iid, v in store.attributions} == {"i1": Verdict.WEB, "i2": Verdict.ORGANIC}
+    assert store.claims == {"c": "i1"}
+
+
+async def test_attribute_claimed_rescores_when_winner_lost_to_a_race() -> None:
+    # a click can be claimed between our fetch and our claim; the loop drops the lost winner and
+    # re-scores on what remains, so a web verdict only ever stands on a click we truly own.
+    class RaceStore(FakeMatchStore):
+        async def candidate_clicks(self, install: Fingerprint, window: timedelta) -> list[Fingerprint]:
+            return list(self._candidates)  # stale set: still offers a click another install just took
+
+    c1 = Fingerprint(id="c1", event_ts=T0, platform=Platform.IOS, os_version="26.4", os_major=26, ip="ip")
+    c2 = Fingerprint(id="c2", event_ts=T0, platform=Platform.IOS, os_version="26.4", os_major=26, ip=None)
+    store = RaceStore(candidates=[c1, c2])
+    store.claims = {"c1": "other"}  # c1 was taken after our fetch, so claiming it fails
+
+    result = await _attribute_claimed(_matching_install_fp(), store, POLICY)
+
+    assert (result.verdict, result.winning_click_id) == (Verdict.WEB, "c2")
+    assert store.claims == {"c1": "other", "c2": "i"}
