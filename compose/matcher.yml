@@ -1,9 +1,13 @@
 # Attribution matcher: consumes the three ingest queues and does the click<->install join.
 services:
   matcher:
+    profiles: ["matcher", "full"]
     build:
       context: ..
       dockerfile: Dockerfile
+    # competing consumers on the ingest queues: scale the pool with MATCHER_REPLICAS
+    deploy:
+      replicas: ${MATCHER_REPLICAS:-1}
     command: uv run faststream run attribution_engine.matcher.consumer:app
     environment:
       DATABASE_URL: postgresql+asyncpg://attribution:attribution@postgres:5432/attribution

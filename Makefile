@@ -5,12 +5,13 @@ DATABASE_URL ?= postgresql+asyncpg://attribution:attribution@localhost:5433/attr
 export DATABASE_URL
 
 .PHONY: help sync fmt fmt-check lint typecheck test test-integration e2e \
-        replay attribution-report network-report scheduled-report db-reset \
-        migration migrate downgrade queues db-up db-down up down
+        replay blast attribution-report network-report scheduled-report db-reset \
+        migration migrate downgrade queues db-up db-down up down \
+        stress-ingest stress-matcher stress-torture
 
 help:  ## show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | \
-		awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
+		awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
 
 sync:  ## install/sync dependencies
 	uv sync
@@ -46,9 +47,9 @@ OUT_OF_ORDER ?= 20
 LATE_CLICKS ?= 0.1
 
 e2e: db-reset  ## clean DB, rebuild+up the stack, replay a bounded stream, report attribution
-	docker compose up --build -d
-	@echo "waiting for ingest api (it runs alembic upgrade head on startup)..."
-	@until curl -sf -o /dev/null http://localhost:9000/health 2>/dev/null; do sleep 1; done
+	docker compose --profile full up --build -d
+	@echo "waiting for an ingest api replica (migrations run once in api-migrate)..."
+	@until docker compose exec -T api python -c "import urllib.request; urllib.request.urlopen('http://localhost:9000/health')" >/dev/null 2>&1; do sleep 1; done
 	@$(MAKE) replay
 	@echo "letting the matcher attribute + fan out, and the workers deliver..."
 	@sleep 15
@@ -58,10 +59,13 @@ e2e: db-reset  ## clean DB, rebuild+up the stack, replay a bounded stream, repor
 	@echo "NOTE: immediate conversions (ip_ts, initial_purchase_weekly/yearly) deliver on fan-out;"
 	@echo "      trial_qualified is scheduled +3h from the trial start, then the scheduler fires it once due."
 
-replay:  ## stream the CSVs at the ingest api: make replay [RATE=.. LIMIT=.. DUP_RATE=.. OUT_OF_ORDER=.. LATE_CLICKS=..]
-	python3 replay/feed.py --data-dir data --target http://localhost:9000/ingest \
-		--rate $(RATE) --limit $(LIMIT) --duplicate-rate $(DUP_RATE) \
-		--out-of-order $(OUT_OF_ORDER) --late-clicks $(LATE_CLICKS)
+replay:  ## stream the CSVs at the ingest api via the blast container (api has no host port): make replay [RATE=.. LIMIT=.. DUP_RATE=.. OUT_OF_ORDER=.. LATE_CLICKS=..]
+	BLAST_PROCESSES=1 BLAST_CONCURRENCY=16 BLAST_RATE=$(RATE) BLAST_LIMIT=$(LIMIT) \
+	BLAST_DUP=$(DUP_RATE) BLAST_OOO=$(OUT_OF_ORDER) BLAST_LATE=$(LATE_CLICKS) \
+		docker compose --env-file .env.stress-test --profile load run --rm --build blast
+
+blast:  ## containerized concurrent load over httpx (config in .env.stress-test, override with BLAST_* env)
+	docker compose --env-file .env.stress-test --profile load run --rm blast
 
 attribution-report:  ## raw-row counts + the current (latest-wins) verdict distribution
 	@docker compose exec -T postgres psql -U attribution -d attribution -P pager=off \
@@ -115,8 +119,21 @@ db-up:  ## start Postgres
 db-down:  ## stop the stack and wipe volumes
 	docker compose down -v
 
-up:  ## build + start the stack
-	docker compose up --build -d
+up:  ## build + start the whole stack (all profiles)
+	docker compose --profile full up --build -d
 
 down:  ## stop the stack
 	docker compose down
+
+# --- reliability tests (reproducible harnesses under experiments/) -----------
+# each one brings up only the slice it needs, runs, and prints a PASS/FAIL verdict.
+# every knob is an env override, e.g. make stress-ingest SWEEP="8 4 2" PER_CORE=15000
+
+stress-ingest:  ## saturate ingest via the blast container (single-core api ceiling) + broker-restart durability
+	bash experiments/ingest_saturation.sh
+
+stress-matcher:  ## crash-safety: SIGKILL the matcher mid-drain, assert the verdicts are byte-identical
+	bash experiments/matcher_crash.sh
+
+stress-torture:  ## full-stack chaos: load storm + kill brokers/workers, assert exactly-once. PROFILE=warmup|mean|cruel
+	bash experiments/torture.sh $(PROFILE)

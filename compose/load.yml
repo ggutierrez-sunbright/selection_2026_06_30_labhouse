@@ -1,0 +1,39 @@
+# Concurrent load generator. Not part of the normal stack: it sits behind the `load`
+# profile, so `docker compose up` never starts it. Run it on demand:
+#
+#   docker compose --profile load run --rm blast
+#   BLAST_CONCURRENCY=128 BLAST_LIMIT=200000 docker compose --profile load run --rm blast
+#
+# It reuses the app image (httpx is already a dep) and bind-mounts the replay code and
+# CSVs, so blast.py runs unchanged inside the network and reaches the api by service name.
+services:
+  blast:
+    profiles: ["load"]
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    working_dir: /srv
+    environment:
+      # import feed.py next to blast.py without packaging the replay dir
+      PYTHONPATH: /work/replay
+    volumes:
+      - ../replay:/work/replay:ro
+      - ../data:/work/data:ro
+    # no depends_on api: blast runs under the `load` profile alone, where api may not be an
+    # active service, and a depends_on to a filtered service is a hard error. callers gate on
+    # the api /health first, and blast retries the connection, so the ordering is covered.
+    command:
+      - sh
+      - -c
+      - >
+        uv run python /work/replay/blast.py
+        --data-dir /work/data
+        --target http://api:9000/ingest
+        --processes ${BLAST_PROCESSES:-1}
+        --concurrency ${BLAST_CONCURRENCY:-64}
+        --limit ${BLAST_LIMIT:-100000}
+        --rate ${BLAST_RATE:-0}
+        --duplicate-rate ${BLAST_DUP:-0.3}
+        --out-of-order ${BLAST_OOO:-200}
+        --late-clicks ${BLAST_LATE:-0.3}
+        --seed ${BLAST_SEED:-1337}

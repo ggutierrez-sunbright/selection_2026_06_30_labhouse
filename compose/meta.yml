@@ -1,6 +1,8 @@
 # meta's delivery lane: its own broker + its worker pool.
 services:
   rabbitmq-meta:
+    # matcher and scheduler publish conversions here, so they pull this broker in too
+    profiles: ["meta", "matcher", "scheduler", "full"]
     image: rabbitmq:4-management
     ports:
       - "5673:5672"
@@ -12,11 +14,14 @@ services:
       retries: 10
 
   # reads adnetwork.meta.conversions, renders each conversion for meta and POSTs it.
-  # scale the pool with: docker compose up --scale worker-meta=N
   worker-meta:
+    profiles: ["meta", "full"]
     build:
       context: ..
       dockerfile: Dockerfile
+    # competing consumers: scale with WORKER_META_REPLICAS or `up --scale worker-meta=N`
+    deploy:
+      replicas: ${WORKER_META_REPLICAS:-1}
     command: uv run faststream run attribution_engine.fanout.worker:create_app --factory
     environment:
       FANOUT_NETWORK: meta

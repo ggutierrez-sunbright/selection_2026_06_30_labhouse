@@ -1,6 +1,8 @@
 # Provided by the exercise: the three mock ad networks behind one server.
 services:
   mock-adnetwork:
+    # the delivery target for every network worker, so it joins each network's profile
+    profiles: ["mock", "meta", "tiktok", "google", "full"]
     build: ../mock-adnetwork
     ports:
       - "8080:8080"

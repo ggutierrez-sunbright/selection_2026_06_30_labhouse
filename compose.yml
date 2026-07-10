@@ -10,3 +10,5 @@ include:
   - compose/google.yml
   # harness for testing and development
   - compose/provided.yml
+  # concurrent load generator (profile: load, never auto-starts)
+  - compose/load.yml

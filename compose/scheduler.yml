@@ -1,9 +1,12 @@
 # Delayed-send scheduler: fires scheduled_conversions (trial_qualified, +3h) once they come due.
 services:
   scheduler:
+    profiles: ["scheduler", "full"]
     build:
       context: ..
       dockerfile: Dockerfile
+    # kept a singleton: two schedulers would race to claim the same due rows unless the
+    # claim uses row locking. scale only after that is verified.
     command: uv run python -m attribution_engine.conversions.scheduler
     # the loop is strict past its readiness gate: a steady-state error crashes the process on purpose.
     # restart so it comes back and re-gates, the same way a k8s CrashLoopBackOff would.

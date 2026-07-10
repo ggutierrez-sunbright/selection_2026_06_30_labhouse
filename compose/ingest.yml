@@ -1,7 +1,13 @@
 # Ingest: the ingest API and its queue broker.
 services:
   rabbitmq-ingest:
+    # the matcher also consumes these queues, so it shares this broker's profile set
+    profiles: ["ingest", "matcher", "full"]
     image: rabbitmq:4-management
+    # pin the hostname so the rabbit node name (rabbit@<hostname>) is stable across a
+    # container recreate. without this a fresh container gets a new hostname, starts as a
+    # new node, and orphans the old node's data in the volume -> the backlog looks empty.
+    hostname: rabbitmq-ingest
     # host ports moved off the default 5672/15672 (commonly taken by another local broker).
     # container-internal stays 5672, so the RABBITMQ_URL the services use is unchanged.
     ports:
@@ -12,21 +18,52 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    # persist the quorum queues' on-disk log so the backlog survives a container recreate
+    # (down/up, image bump, reschedule), not just a restart of the same container.
+    volumes:
+      - rabbitmq_ingest_data:/var/lib/rabbitmq
 
-  api:
+  # one-shot: apply migrations once, then exit. keeps the scaled api replicas from racing
+  # each other on `alembic upgrade head`; they wait for this to complete before serving.
+  api-migrate:
+    profiles: ["ingest", "full"]
     build:
       context: ..
       dockerfile: Dockerfile
-    command: >
-      sh -c "uv run alembic upgrade head &&
-             uv run uvicorn attribution_engine.ingest.api:app --host 0.0.0.0 --port 9000"
+    command: uv run alembic upgrade head
+    environment:
+      DATABASE_URL: postgresql+asyncpg://attribution:attribution@postgres:5432/attribution
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    profiles: ["ingest", "full"]
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    # no host port: the api is reachable only inside the compose network, by service name.
+    # that frees it to run more than one replica (API_REPLICAS); with several, docker DNS
+    # round-robins http://api:9000 across them. drive load from the blast container.
+    deploy:
+      replicas: ${API_REPLICAS:-1}
+    command: uv run uvicorn attribution_engine.ingest.api:app --host 0.0.0.0 --port 9000
     environment:
       DATABASE_URL: postgresql+asyncpg://attribution:attribution@postgres:5432/attribution
       RABBITMQ_URL: amqp://guest:guest@rabbitmq-ingest:5672/
-    ports:
-      - "9000:9000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
     depends_on:
       postgres:
         condition: service_healthy
       rabbitmq-ingest:
         condition: service_healthy
+      api-migrate:
+        condition: service_completed_successfully
+
+volumes:
+  rabbitmq_ingest_data:

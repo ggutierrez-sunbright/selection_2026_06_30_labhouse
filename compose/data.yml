@@ -1,6 +1,8 @@
 # Data: Postgres primary. Read replica lands in a later slice.
 services:
   postgres:
+    # shared by every layer that reads or writes state
+    profiles: ["data", "ingest", "matcher", "scheduler", "full"]
     image: postgres:16
     environment:
       POSTGRES_USER: attribution
